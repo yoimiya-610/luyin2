@@ -27,8 +27,18 @@ public final class LiveAnalysis {
     public synchronized void newSession(){session++;segment++;seconds=0;queue.clear();snapshot=new Snapshot(segment,Collections.emptyList());}
     public synchronized void boundary(){segment++;queue.clear();snapshot=new Snapshot(segment,snapshot.frames);}
     public synchronized void configure(boolean enabled,boolean needPitch){if(this.enabled!=enabled||this.needPitch!=needPitch)boundary();this.enabled=enabled;this.needPitch=needPitch;}
-    public synchronized void submit(short[] pcm,int length,int rate){
-        if(closed)return;seconds+=length/(double)rate;if(!enabled)return;short[] copy=Arrays.copyOf(pcm,length);
+    public void submit(short[] pcm,int length,int rate){submit(pcm,length,rate,1);}
+    synchronized void submit(short[] pcm,int length,int rate,int channels){
+        if(closed)return;
+        int frames=length/channels;
+        seconds+=frames/(double)rate;
+        if(!enabled)return;
+        short[] copy;
+        if(channels==1)copy=Arrays.copyOf(pcm,length);
+        else{
+            copy=new short[frames];
+            for(int i=0;i<frames;i++)copy[i]=(short)((pcm[2*i]+pcm[2*i+1])/2);
+        }
         if(queue.remainingCapacity()==0){queue.clear();segment++;snapshot=new Snapshot(segment,snapshot.frames);}
         queue.offer(new Chunk(copy,rate,session,segment,seconds,needPitch));
     }

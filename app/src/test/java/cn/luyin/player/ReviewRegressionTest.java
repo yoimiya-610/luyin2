@@ -36,6 +36,41 @@ public class ReviewRegressionTest {
         Shadows.shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.RECORD_AUDIO);LiveAnalysis analysis=new LiveAnalysis();PcmRecorder recorder=PcmRecorder.monitor(app,analysis,()->{},()->{});try{ReflectionHelpers.setField(recorder,"failure",new IOException("finalization failed"));assertThrows(IOException.class,()->recorder.stop());}finally{recorder.release();analysis.close();}
     }
     @Test @Config(shadows=StudioAnalysisTest.SameFileDup.class) public void reusedWavBufferDoesNotAppendStaleSamples()throws Exception{File file=new File(app.getCacheDir(),"short-write.wav");try(ParcelFileDescriptor fd=ParcelFileDescriptor.open(file,ParcelFileDescriptor.MODE_CREATE|ParcelFileDescriptor.MODE_READ_WRITE|ParcelFileDescriptor.MODE_TRUNCATE)){StudioAnalysisTest.SameFileDup.file=file;StudioAnalysisTest.SameFileDup.expected=fd.getFileDescriptor();PcmAudioFile sink=new PcmAudioFile(fd,CaptureFormat.WAV);sink.write(new short[]{1,2,3,4},4);sink.write(new short[]{5},1);sink.finish();assertEquals(54,file.length());byte[] bytes=java.nio.file.Files.readAllBytes(file.toPath());assertEquals(10,bytes[40]);assertEquals(5,bytes[52]);}}
+    @Test @Config(shadows=StudioAnalysisTest.SameFileDup.class)
+    public void stereoCapturePreservesChannelsAndMeasuresDurationInFrames() throws Exception {
+        Shadows.shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.RECORD_AUDIO);
+        CountDownLatch readComplete=new CountDownLatch(1);
+        ShadowAudioRecord.setSource(new ShadowAudioRecord.AudioRecordSource(){
+            boolean read;
+            public int readInShortArray(short[] target,int offset,int size,boolean blocking){
+                if(read){readComplete.countDown();return AudioRecord.ERROR_DEAD_OBJECT;}
+                read=true;
+                for(int i=0;i<size;i+=2){target[offset+i]=1000;target[offset+i+1]=-700;}
+                return size;
+            }
+        });
+        File file=new File(app.getCacheDir(),"stereo-capture.wav");
+        LiveAnalysis analysis=new LiveAnalysis();
+        try(ParcelFileDescriptor fd=ParcelFileDescriptor.open(file,ParcelFileDescriptor.MODE_CREATE|ParcelFileDescriptor.MODE_READ_WRITE|ParcelFileDescriptor.MODE_TRUNCATE)){
+            StudioAnalysisTest.SameFileDup.file=file;
+            StudioAnalysisTest.SameFileDup.expected=fd.getFileDescriptor();
+            PcmRecorder recorder=new PcmRecorder(app,fd,CaptureFormat.WAV_STEREO,analysis,()->{},()->{},()->{});
+            try{
+                recorder.start();
+                assertTrue(readComplete.await(3,TimeUnit.SECONDS));
+                assertTrue(recorder.stop());
+                assertEquals(50,recorder.durationMs());
+                java.nio.ByteBuffer wav=java.nio.ByteBuffer.wrap(java.nio.file.Files.readAllBytes(file.toPath()))
+                        .order(java.nio.ByteOrder.LITTLE_ENDIAN);
+                assertEquals(2,wav.getShort(22));
+                assertEquals(48000,wav.getInt(24));
+                assertEquals(9600,wav.getInt(40));
+                assertEquals(9644,wav.capacity());
+                assertEquals(1000,wav.getShort(44));
+                assertEquals(-700,wav.getShort(46));
+            }finally{recorder.release();}
+        }finally{ShadowAudioRecord.clearSource();analysis.close();}
+    }
     @Test public void trialReleasesEvenWhenDurationInspectionFails()throws Exception{
         int[] released={0};TrialMonitor monitor=new TrialMonitor((a,e,s)->new TrialMonitor.Engine(){public void start(){}public void stop(){}public long duration(){throw new IllegalStateException();}public int amplitude(){return 0;}public void release(){released[0]++;}});try{monitor.start();monitor.stop();assertEquals(1,released[0]);assertFalse(monitor.running());}finally{monitor.close();}
     }
