@@ -6,7 +6,7 @@ import android.view.View;
 
 /** Small native icons share one stroke weight and align on a 24 dp grid. */
 public final class IconView extends View {
-    public static final int LIBRARY=0,MIC=1,PLAY=2,PRESETS=3,MORE=4,PAUSE=5,PREVIOUS=6,NEXT=7,WAVE=8,EXPORT=9;
+    public static final int LIBRARY=0,MIC=1,PLAY=2,PRESETS=3,MORE=4,PAUSE=5,PREVIOUS=6,NEXT=7,WAVE=8,EXPORT=9,SHARE=10;
     private final int kind;
     private final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
     private int color;
@@ -25,6 +25,9 @@ public final class IconView extends View {
             case PREVIOUS:case NEXT:c.save();if(kind==PREVIOUS){c.translate(24,0);c.scale(-1,1);}p.setStyle(Paint.Style.FILL);Path t=new Path();t.moveTo(5,5);t.lineTo(16,12);t.lineTo(5,19);t.close();c.drawPath(t,p);c.drawRoundRect(18,5,20,19,.7f,.7f,p);c.restore();break;
             case WAVE:for(int i=0;i<5;i++){float h=new float[]{3,7,10,5,2}[i];float x=4+i*4;c.drawLine(x,12-h,x,12+h,p);}break;
             case EXPORT:c.drawLine(12,3,12,15,p);c.drawLine(8,7,12,3,p);c.drawLine(16,7,12,3,p);c.drawPath(exportTray(),p);break;
+            case SHARE:
+                c.drawLine(8,10.5f,15.5f,6,p);c.drawLine(8,13.5f,15.5f,18,p);
+                c.drawCircle(6,12,2.5f,p);c.drawCircle(18,4.5f,2.5f,p);c.drawCircle(18,19.5f,2.5f,p);break;
         }
         c.restore();
     }

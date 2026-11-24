@@ -41,6 +41,42 @@ public class RecordingExporterTest {
     @Test public void duplicateQueueEntriesExportAsTwoOrderedFiles()throws Exception{new RecordingExporter(context).export(List.of(recording,recording),Uri.parse("content://recording.test/output"));try(ZipInputStream zip=new ZipInputStream(new FileInputStream(output))){assertEquals("001-软件里重命名的录音.m4a",zip.getNextEntry().getName());assertArrayEquals(bytes,zip.readAllBytes());assertEquals("002-软件里重命名的录音.m4a",zip.getNextEntry().getName());assertArrayEquals(bytes,zip.readAllBytes());assertNull(zip.getNextEntry());}}
     @Test public void missingSourceFailsInsteadOfReportingSuccess()throws Exception{recording.uri="content://recording.test/missing";assertThrows(IOException.class,()->new RecordingExporter(context).export(List.of(recording),Uri.parse("content://recording.test/output")));}
     @Test public void originalCannotBeExportDestination()throws Exception{assertThrows(IOException.class,()->new RecordingExporter(context).export(List.of(recording),Uri.parse(recording.uri)));assertArrayEquals(bytes,java.nio.file.Files.readAllBytes(input.toPath()));}
+    @Test public void shareAttachesOriginalAudioOrOrderedZipWithTemporaryReadAccess() throws Exception {
+        Recording local = new Recording(Uri.fromFile(input).toString(), "本地录音", "", SourceRules.APP, 1000, 0);
+        Intent chooser = RecordingShare.prepare(context, List.of(local));
+        Intent send = chooser.getParcelableExtra(Intent.EXTRA_INTENT, Intent.class);
+        Uri uri = send.getParcelableExtra(Intent.EXTRA_STREAM, Uri.class);
+        assertEquals(Intent.ACTION_CHOOSER, chooser.getAction());
+        assertEquals(Intent.ACTION_SEND, send.getAction());
+        assertEquals(context.getPackageName() + ".share", uri.getAuthority());
+        try (Cursor metadata = context.getContentResolver().query(uri,
+                new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            assertTrue(metadata.moveToFirst());
+            assertEquals("本地录音.m4a", metadata.getString(0));
+        }
+        assertEquals(uri, send.getClipData().getItemAt(0).getUri());
+        assertEquals(uri, chooser.getClipData().getItemAt(0).getUri());
+        assertEquals(Intent.FLAG_GRANT_READ_URI_PERMISSION, send.getFlags());
+        assertEquals(Intent.FLAG_GRANT_READ_URI_PERMISSION, chooser.getFlags());
+        try (InputStream input = context.getContentResolver().openInputStream(uri)) {
+            assertArrayEquals(bytes, input.readAllBytes());
+        }
+        assertOrderedShareZip();
+    }
+
+    private void assertOrderedShareZip() throws Exception {
+        Intent chooser = RecordingShare.prepare(context, List.of(recording, recording));
+        Intent send = chooser.getParcelableExtra(Intent.EXTRA_INTENT, Intent.class);
+        assertEquals("application/zip", send.getType());
+        Uri stream = send.getParcelableExtra(Intent.EXTRA_STREAM, Uri.class);
+        try (ZipInputStream zip = new ZipInputStream(context.getContentResolver().openInputStream(stream))) {
+            assertEquals("001-软件里重命名的录音.m4a", zip.getNextEntry().getName());
+            assertArrayEquals(bytes, zip.readAllBytes());
+            assertEquals("002-软件里重命名的录音.m4a", zip.getNextEntry().getName());
+            assertArrayEquals(bytes, zip.readAllBytes());
+            assertNull(zip.getNextEntry());
+        }
+    }
     @Test public void exportJobSerializesWorkAcrossActivities()throws Exception{
         readingStarted=new java.util.concurrent.CountDownLatch(1);allowRead=new java.util.concurrent.CountDownLatch(1);
         assertTrue(ExportJob.start(context,List.of(recording),Uri.parse("content://recording.test/output")));

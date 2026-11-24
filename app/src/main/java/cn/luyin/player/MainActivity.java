@@ -70,6 +70,8 @@ public final class MainActivity extends Activity {
     private String category="全部",treeSource=SourceRules.RECORDER;
     private boolean queueView=false,scanning=false,dragging=false,destroyed=false,exporting=false;
     private boolean deleting=false;
+    private Future<?> shareTask;
+    private Intent pendingShare;
     private final Runnable refresh=()->scan();
     private final android.database.ContentObserver observer=new android.database.ContentObserver(handler){@Override public void onChange(boolean selfChange){handler.removeCallbacks(refresh);handler.postDelayed(refresh,1200);}};
     private final Runnable ticker=new Runnable(){public void run(){updatePlayer();updateCapture();updateExport();handler.postDelayed(this,page==STUDIO||player!=null&&player.isPlaying()||ExportJob.status().running?200:1000);}};
@@ -175,7 +177,7 @@ public final class MainActivity extends Activity {
         captureSummary=text("",12,TEAL);body.addView(captureSummary);captureDetail=text("",12,MUTED);body.addView(captureDetail);gap(body,12);
         LinearLayout captureActions=line();captureToggle=primary("开始长录音",this::toggleCapture);captureActions.addView(captureToggle,new LinearLayout.LayoutParams(0,dp(56),3));trialToggle=button("开始试音",this::toggleTrial);LinearLayout.LayoutParams trialAction=new LinearLayout.LayoutParams(0,dp(56),2);trialAction.leftMargin=dp(8);captureActions.addView(trialToggle,trialAction);body.addView(captureActions);gap(body,8);captureFinish=button("结束并保存整组队列",this::confirmFinish);body.addView(captureFinish,new LinearLayout.LayoutParams(-1,dp(48)));gap(body,10);
         LinearLayout tools=line();equally(tools,button("分析设置",this::showAnalysisSettings));equally(tools,button("钢琴",this::showPiano));body.addView(tools);analysisPanel=analysisCards();body.addView(analysisPanel);gap(body,18);
-        LinearLayout section=line();section.addView(bold("本次录音片段",17,INK),new LinearLayout.LayoutParams(0,-2,1));section.addView(iconButton(IconView.EXPORT,"导出本次已保存片段",()->{CaptureJournal s=CaptureJournal.read(this);if(s!=null)beginExport(s.rows);else toast("还没有已保存的片段");}));body.addView(section);studioClips=column();body.addView(studioClips);return scroll;
+        LinearLayout section=line();section.addView(bold("本次录音片段",17,INK),new LinearLayout.LayoutParams(0,-2,1));section.addView(iconButton(IconView.SHARE,"发送本次已保存片段",()->transferSession(true)));section.addView(iconButton(IconView.EXPORT,"保存本次已保存片段到手机",()->transferSession(false)));body.addView(section);studioClips=column();body.addView(studioClips);return scroll;
     }
     private View buildLandscapeStudio(){
         LinearLayout body=column();body.setPadding(dp(8),dp(4),dp(8),dp(4));body.setBackgroundColor(FOREST);
@@ -318,11 +320,11 @@ public final class MainActivity extends Activity {
         info.setOnLongClickListener(v->{renameDialog(r);return true;});card.addView(iconButton(IconView.MORE,r.name+"的更多操作",()->{if(inQueue)queueItemActions(r,index);else recordingActions(r);}));return wrapper;
     }
     private void recordingActions(Recording r){
-        new AlertDialog.Builder(this).setTitle(r.name).setItems(new String[]{"加入播放队尾","移动到文件夹","导出录音","重命名","删除录音","修正来源","文件信息","离线分析"},(d,w)->{
-            if(w==0){queue.add(r);persistAndAppend(r);render();}else if(w==1)moveToFolder(Collections.singletonList(r));else if(w==2)beginExport(Collections.singletonList(r));else if(w==3)renameDialog(r);else if(w==4)confirmDelete(Collections.singletonList(r));else if(w==5)sourceDialog("修正录音来源",source->{library.override(r,source);library.save("catalog",catalog);renderRows();});else if(w==7)startActivity(OfflineAnalysisActivity.intent(this,r));else new AlertDialog.Builder(this).setTitle(r.name).setMessage("来源："+r.source+"\n文件夹："+folderName(folders.folderOf(r.uri))+"\n位置："+r.path+"\n时长："+time(r.duration)).setPositiveButton("关闭",null).show();
+        new AlertDialog.Builder(this).setTitle(r.name).setItems(new String[]{"加入播放队尾","移动到文件夹","发送录音","重命名","删除录音","修正来源","文件信息","保存到手机","离线分析"},(d,w)->{
+            if(w==0){queue.add(r);persistAndAppend(r);render();}else if(w==1)moveToFolder(Collections.singletonList(r));else if(w==2)beginShare(Collections.singletonList(r));else if(w==3)renameDialog(r);else if(w==4)confirmDelete(Collections.singletonList(r));else if(w==5)sourceDialog("修正录音来源",source->{library.override(r,source);library.save("catalog",catalog);renderRows();});else if(w==7)beginExport(Collections.singletonList(r));else if(w==8)startActivity(OfflineAnalysisActivity.intent(this,r));else new AlertDialog.Builder(this).setTitle(r.name).setMessage("来源："+r.source+"\n文件夹："+folderName(folders.folderOf(r.uri))+"\n位置："+r.path+"\n时长："+time(r.duration)).setPositiveButton("关闭",null).show();
         }).show();
     }
-    private void queueItemActions(Recording r,int index){new AlertDialog.Builder(this).setTitle(r.name).setItems(new String[]{"播放这段","上移","下移","移动到文件夹","导出录音","重命名","移出队列","删除录音","离线分析"},(d,w)->{if(w==0){if(player!=null&&canPlay()){player.seekTo(index,0);player.prepare();player.play();}}else if(w==1)move(index,-1);else if(w==2)move(index,1);else if(w==3)moveToFolder(Collections.singletonList(r));else if(w==4)beginExport(Collections.singletonList(r));else if(w==5)renameDialog(r);else if(w==6)remove(index);else if(w==8)startActivity(OfflineAnalysisActivity.intent(this,r));else confirmDelete(Collections.singletonList(r));}).show();}
+    private void queueItemActions(Recording r,int index){new AlertDialog.Builder(this).setTitle(r.name).setItems(new String[]{"播放这段","上移","下移","移动到文件夹","发送录音","重命名","移出队列","删除录音","保存到手机","离线分析"},(d,w)->{if(w==0){if(player!=null&&canPlay()){player.seekTo(index,0);player.prepare();player.play();}}else if(w==1)move(index,-1);else if(w==2)move(index,1);else if(w==3)moveToFolder(Collections.singletonList(r));else if(w==4)beginShare(Collections.singletonList(r));else if(w==5)renameDialog(r);else if(w==6)remove(index);else if(w==8)beginExport(Collections.singletonList(r));else if(w==9)startActivity(OfflineAnalysisActivity.intent(this,r));else confirmDelete(Collections.singletonList(r));}).show();}
 
     private final class PresetAdapter extends BaseAdapter {
         public int getCount(){return savedPresets.size();}public Preset getItem(int i){return savedPresets.get(i);}public long getItemId(int i){return i;}
@@ -333,11 +335,11 @@ public final class MainActivity extends Activity {
 
     private List<Recording> selectedRows(){List<Recording> chosen=new ArrayList<>();for(String uri:selected)for(Recording r:catalog)if(uri.equals(r.uri)){chosen.add(r);break;}return chosen;}
     private void showActions(){
-        if(page==PLAYER){new AlertDialog.Builder(this).setTitle("播放队列 · "+queue.size()+" 段").setItems(new String[]{"从第一首开始播放","播放模式","保存为预设","导出整个队列","清空队列","使用帮助","关于"},(d,w)->{if(w==0)applyQueue(0,true);else if(w==1)choosePlaybackMode();else if(w==2)saveQueuePreset();else if(w==3)beginExport(queue);else if(w==4)new AlertDialog.Builder(this).setMessage("清空播放队列？音频文件会保留。").setPositiveButton("清空",(a,b)->{queue.clear();library.save("queue",queue);if(player!=null)player.clearMediaItems();render();}).setNegativeButton("取消",null).show();else if(w==5)help();else about();}).show();return;}
-        new AlertDialog.Builder(this).setTitle("录音操作").setItems(new String[]{"将所选加入队尾","用所选替换队列并播放","移动所选到文件夹","导出所选录音","删除所选录音","选择当前筛选全部","取消全部选择","按名称排序","按时间排序"},(d,w)->{
+        if(page==PLAYER){new AlertDialog.Builder(this).setTitle("播放队列 · "+queue.size()+" 段").setItems(new String[]{"从第一首开始播放","播放模式","保存为预设","发送整个队列","清空队列","使用帮助","保存队列到手机","关于"},(d,w)->{if(w==0)applyQueue(0,true);else if(w==1)choosePlaybackMode();else if(w==2)saveQueuePreset();else if(w==3)beginShare(queue);else if(w==4)new AlertDialog.Builder(this).setMessage("清空播放队列？音频文件会保留。").setPositiveButton("清空",(a,b)->{queue.clear();library.save("queue",queue);if(player!=null)player.clearMediaItems();render();}).setNegativeButton("取消",null).show();else if(w==5)help();else if(w==6)beginExport(queue);else about();}).show();return;}
+        new AlertDialog.Builder(this).setTitle("录音操作").setItems(new String[]{"将所选加入队尾","用所选替换队列并播放","移动所选到文件夹","发送所选录音","删除所选录音","选择当前筛选全部","取消全部选择","按名称排序","按时间排序","保存所选到手机"},(d,w)->{
             if(w<=1){if(player==null){toast("播放器正在连接");return;}List<Recording> chosen=selectedRows();if(chosen.isEmpty()){toast("请先勾选录音");return;}if(w==1&&!canPlay())return;
                 if(w==1){queue.clear();queue.addAll(chosen);applyQueue(0,true);}else{queue.addAll(chosen);library.save("queue",queue);List<MediaItem> items=new ArrayList<>();for(Recording r:chosen)items.add(r.item());player.addMediaItems(items);}selected.clear();showPage(PLAYER);
-            }else if(w==2)moveToFolder(selectedRows());else if(w==3)beginExport(selectedRows());else if(w==4)confirmDelete(selectedRows());else if(w==5){for(Recording r:visibleCatalog)selected.add(r.uri);renderRows();}else if(w==6){selected.clear();renderRows();}else{if(w==7)catalog.sort((a,b)->a.name.compareToIgnoreCase(b.name));else catalog.sort((a,b)->Long.compare(b.date,a.date));renderRows();}
+            }else if(w==2)moveToFolder(selectedRows());else if(w==3)beginShare(selectedRows());else if(w==4)confirmDelete(selectedRows());else if(w==5){for(Recording r:visibleCatalog)selected.add(r.uri);renderRows();}else if(w==6){selected.clear();renderRows();}else if(w==9)beginExport(selectedRows());else{if(w==7)catalog.sort((a,b)->a.name.compareToIgnoreCase(b.name));else catalog.sort((a,b)->Long.compare(b.date,a.date));renderRows();}
         }).show();
     }
 
@@ -376,11 +378,11 @@ public final class MainActivity extends Activity {
     private void showPresets(){showPage(PRESETS);}
 
     private void presetActions(Preset preset){
-        new AlertDialog.Builder(this).setTitle(preset.title).setItems(new String[]{"载入队列","载入并播放","追加到当前队尾","导出整组录音","重命名预设","删除预设（保留录音）"},(d,w)->{
+        new AlertDialog.Builder(this).setTitle(preset.title).setItems(new String[]{"载入队列","载入并播放","追加到当前队尾","发送整组录音","重命名预设","删除预设（保留录音）","保存整组到手机"},(d,w)->{
             if(w<=2){if(player==null){toast("播放器正在连接");return;}if(w==1&&!canPlay())return;
                 if(w<2){queue.clear();queue.addAll(preset.rows);applyQueue(0,w==1);}else{queue.addAll(preset.rows);library.save("queue",queue);List<MediaItem> items=new ArrayList<>();for(Recording r:preset.rows)items.add(r.item());player.addMediaItems(items);}showPage(PLAYER);toast("已载入 "+preset.rows.size()+" 段录音");
-            }else if(w==3)beginExport(preset.rows);else if(w==4)askName("重命名预设",preset.title,name->{preset.title=name;library.putPreset(preset);render();toast("预设已重命名");});
-            else new AlertDialog.Builder(this).setMessage("删除“"+preset.title+"”？录音文件会保留。").setPositiveButton("删除",(a,b)->{try{library.deletePreset(preset.id);render();toast("预设已删除");}catch(Exception e){toast(e.getMessage());}}).setNegativeButton("取消",null).show();
+            }else if(w==3)beginShare(preset.rows);else if(w==4)askName("重命名预设",preset.title,name->{preset.title=name;library.putPreset(preset);render();toast("预设已重命名");});
+            else if(w==6)beginExport(preset.rows);else new AlertDialog.Builder(this).setMessage("删除“"+preset.title+"”？录音文件会保留。").setPositiveButton("删除",(a,b)->{try{library.deletePreset(preset.id);render();toast("预设已删除");}catch(Exception e){toast(e.getMessage());}}).setNegativeButton("取消",null).show();
         }).setNegativeButton("关闭",null).show();
     }
 
@@ -459,6 +461,43 @@ public final class MainActivity extends Activity {
     }
     private void confirmFinish(){new AlertDialog.Builder(this).setTitle("结束本次长录音？").setMessage("当前片段将保存，本次全部有效片段会按顺序生成预设队列。").setPositiveButton("结束并保存",(d,w)->sendCapture(CaptureService.FINISH)).setNegativeButton("暂不结束",null).show();}
 
+    private void transferSession(boolean send){
+        CaptureJournal session=CaptureJournal.read(this);
+        if(session==null||session.rows.isEmpty()){toast("还没有已保存的片段");return;}
+        if(send)beginShare(session.rows);
+        else beginExport(session.rows);
+    }
+
+    private void beginShare(List<Recording> input){
+        if(input.isEmpty()){toast("请先选择要发送的录音");return;}
+        if(shareTask!=null||pendingShare!=null){toast("正在准备发送");return;}
+        List<Recording> snapshot=new ArrayList<>(input.size());
+        for(Recording row:input)snapshot.add(library.resolve(Recording.from(row.json())));
+        shareTask=worker.submit(()->{
+            Intent chooser;
+            try{chooser=RecordingShare.prepare(getApplicationContext(),snapshot);}
+            catch(Exception e){chooser=null;}
+            Intent result=chooser;
+            runOnUiThread(()->{
+                if(destroyed)return;
+                shareTask=null;
+                updateExport();
+                if(result==null){toast("准备发送失败，请检查录音和可用空间");return;}
+                pendingShare=result;
+                launchPendingShare();
+            });
+        });
+        updateExport();
+    }
+
+    private void launchPendingShare(){
+        if(!foreground||pendingShare==null)return;
+        Intent chooser=pendingShare;
+        pendingShare=null;
+        try{startActivity(chooser);}
+        catch(ActivityNotFoundException e){toast("没有可接收录音的应用");}
+    }
+
     private void beginExport(List<Recording> input){
         if(input.isEmpty()){toast("请先选择要导出的录音");return;}
         if(exporting||ExportJob.status().running){toast("正在导出，请等待完成");return;}
@@ -477,7 +516,15 @@ public final class MainActivity extends Activity {
         for(Recording r:pending)if(destination.equals(Uri.parse(r.uri))){toast("导出位置不能与原文件相同");return;}
         try{if(!ExportJob.start(this,pending,destination)){toast("另一项导出正在进行");return;}library.save("pendingExport",Collections.emptyList());updateExport();}catch(Exception e){toast(e.getMessage());}
     }
-    private void updateExport(){ExportJob.Status job=ExportJob.status();exportBanner.setVisibility(job.running?View.VISIBLE:View.GONE);if(job.running)exportBanner.setText(job.message);else if(job.id!=0&&job.id!=getPreferences(0).getLong("exportSeen",0)){getPreferences(0).edit().putLong("exportSeen",job.id).apply();toast(job.message);}}
+    private void updateExport(){
+        ExportJob.Status job=ExportJob.status();
+        exportBanner.setVisibility(job.running||shareTask!=null?View.VISIBLE:View.GONE);
+        if(job.running)setTextIfChanged(exportBanner,job.message);
+        else if(shareTask!=null)setTextIfChanged(exportBanner,"正在准备发送…");
+        if(!job.running&&job.id!=0&&job.id!=getPreferences(0).getLong("exportSeen",0)){
+            getPreferences(0).edit().putLong("exportSeen",job.id).apply();toast(job.message);
+        }
+    }
 
     private void toggleTrial(){
         if(trial.running()){trial.stop();updateCapture();updateAnalysis();return;}
@@ -540,9 +587,9 @@ public final class MainActivity extends Activity {
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->openProject(dialog));
     }
     private void toast(String message){Toast.makeText(this,message,Toast.LENGTH_LONG).show();}
-    @Override protected void onResume(){super.onResume();foreground=true;refreshPitchAxis();configureAnalysis();if(pendingTrialStart)startTrial();if(library!=null&&!scanning)scan();handler.removeCallbacks(ticker);handler.post(ticker);handler.removeCallbacks(analysisTicker);handler.post(analysisTicker);try{getContentResolver().registerContentObserver(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,true,observer);}catch(SecurityException ignored){}}
+    @Override protected void onResume(){super.onResume();foreground=true;launchPendingShare();refreshPitchAxis();configureAnalysis();if(pendingTrialStart)startTrial();if(library!=null&&!scanning)scan();handler.removeCallbacks(ticker);handler.post(ticker);handler.removeCallbacks(analysisTicker);handler.post(analysisTicker);try{getContentResolver().registerContentObserver(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,true,observer);}catch(SecurityException ignored){}}
     @Override protected void onPause(){foreground=false;if(!isChangingConfigurations())configureAnalysis();if(trial!=null&&!isChangingConfigurations())trial.stop();if(pianoDialog!=null)pianoDialog.dismiss();if(analysisDialog!=null)analysisDialog.dismiss();getContentResolver().unregisterContentObserver(observer);handler.removeCallbacks(refresh);handler.removeCallbacks(ticker);handler.removeCallbacks(analysisTicker);super.onPause();}
     @Override protected void onSaveInstanceState(Bundle state){state.putString("folderId",folderId);state.putInt("page",page);state.putString("treeSource",treeSource);state.putString("category",category);state.putBoolean("queueView",queueView);state.putStringArrayList("selected",new ArrayList<>(selected));super.onSaveInstanceState(state);}
     @Override public Object onRetainNonConfigurationInstance(){return trial;}
-    @Override protected void onDestroy(){if(trial!=null&&!isChangingConfigurations())trial.close();destroyed=true;handler.removeCallbacksAndMessages(null);worker.shutdown();if(future!=null)MediaController.releaseFuture(future);super.onDestroy();}
+    @Override protected void onDestroy(){if(trial!=null&&!isChangingConfigurations())trial.close();destroyed=true;if(shareTask!=null)shareTask.cancel(true);handler.removeCallbacksAndMessages(null);worker.shutdown();if(future!=null)MediaController.releaseFuture(future);super.onDestroy();}
 }
