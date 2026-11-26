@@ -11,6 +11,8 @@ import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -20,30 +22,50 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
+import android.widget.Toast;
+
+import androidx.media3.common.AudioAttributes;
+import androidx.media3.common.C;
+import androidx.media3.common.MediaItem;
+import androidx.media3.common.PlaybackException;
+import androidx.media3.common.Player;
+import androidx.media3.common.util.UnstableApi;
+import androidx.media3.exoplayer.ExoPlayer;
+
 import java.io.FileNotFoundException;
 import java.util.Locale;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 
+@UnstableApi
 public final class OfflineAnalysisActivity extends Activity {
     private static final int BG = 0xfff5f7f4, INK = 0xff193c33, MUTED = 0xff64746a;
     private static final int SEEK_STEPS = 1000;
+    private static final long PLAYBACK_REFRESH_MS = 100;
+    private static Player audiblePreview;
+    private final Handler playbackHandler = new Handler(Looper.getMainLooper());
+    private final Runnable playbackTick = this::refreshPlayback;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private Future<?> pending;
     private int generation, page, cursorProgress = -1;
     private long durationUs;
-    private boolean spectrum = true, dragging, active;
+    private boolean spectrum = true, dragging, scrubbing, active;
     private AnalysisWindow.Result result;
     private TextView range, state, selection, pitchValue, stability;
     private LinearLayout charts;
     private SeekBar position, cursor;
-    private Button previous, next, retry, mode, axis;
+    private Button previous, play, next, retry, mode, axis;
     private WaveformView waveform;
     private SpectrogramView spectrogram;
     private PitchTraceView pitch;
     private HarmonicsView harmonics;
     private SharedPreferences settings;
+    private ExoPlayer preview;
+
+    static void pausePreview() {
+        if (audiblePreview != null) audiblePreview.pause();
+    }
 
     static Intent intent(Context context, Recording row) {
         return new Intent(context, OfflineAnalysisActivity.class)
@@ -74,8 +96,22 @@ public final class OfflineAnalysisActivity extends Activity {
 
     @Override protected void onStop() {
         active = false;
+        playbackHandler.removeCallbacks(playbackTick);
+        if (preview != null) {
+            if (audiblePreview == preview) audiblePreview = null;
+            preview.release();
+            preview = null;
+        }
         cancel();
         super.onStop();
+    }
+
+    @Override protected void onPause() {
+        if (preview != null && preview.getPlayWhenReady()) {
+            if (!scrubbing && !dragging) updatePlaybackCursor(preview.getCurrentPosition());
+            preview.pause();
+        }
+        super.onPause();
     }
 
     @Override protected void onDestroy() {
@@ -139,8 +175,10 @@ public final class OfflineAnalysisActivity extends Activity {
         });
         LinearLayout paging = row();
         previous = button("上一窗", () -> selectPage(page - 1));
+        play = button("播放", this::togglePlayback);
         next = button("下一窗", () -> selectPage(page + 1));
         paging.addView(previous, weighted());
+        paging.addView(play, weighted());
         paging.addView(next, weighted());
         navigation.addView(paging);
 
@@ -171,12 +209,16 @@ public final class OfflineAnalysisActivity extends Activity {
         graphCard.addView(selection);
         cursor = slider("窗内分析游标", graphCard, SEEK_STEPS);
         cursor.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
-            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
+            @Override public void onStartTrackingTouch(SeekBar seekBar) { scrubbing = true; }
+            @Override public void onStopTrackingTouch(SeekBar seekBar) {
+                scrubbing = false;
+                seekPlaybackToCursor();
+            }
             @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                if (fromUser) {
+                if (fromUser && result != null) {
                     cursorProgress = progress;
                     showCursor();
+                    if (!scrubbing) seekPlaybackToCursor();
                 }
             }
         });
@@ -214,9 +256,99 @@ public final class OfflineAnalysisActivity extends Activity {
             showRange(page);
             return;
         }
+        boolean playing = wantsPlayback();
+        if (playing) preview.seekTo(startOf(target) / 1000);
+        openWindow(target, playing ? 0 : -1);
+    }
+
+    private void openWindow(int target, int progress) {
         page = target;
-        cursorProgress = -1;
+        cursorProgress = progress;
         load();
+    }
+
+    private void togglePlayback() {
+        if (wantsPlayback()) {
+            updatePlaybackCursor(preview.getCurrentPosition());
+            preview.pause();
+            return;
+        }
+        if (result == null) return;
+        if (CaptureService.isCapturing()) {
+            Toast.makeText(this, "请先暂停录音再播放", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        PlaybackService.pauseForCapture();
+        if (preview == null) preparePlayback();
+        audiblePreview = preview;
+        long startUs = cursorProgress == SEEK_STEPS ? result.startUs : cursorTimeUs();
+        preview.seekTo(startUs / 1000);
+        if (preview.getPlaybackState() == Player.STATE_IDLE) preview.prepare();
+        preview.play();
+    }
+
+    private void preparePlayback() {
+        preview = new ExoPlayer.Builder(this).build();
+        preview.setAudioAttributes(new AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true);
+        preview.setHandleAudioBecomingNoisy(true);
+        preview.setMediaItem(MediaItem.fromUri(Uri.parse(getIntent().getStringExtra("recording_uri"))));
+        preview.addListener(new Player.Listener() {
+            @Override public void onEvents(Player player, Player.Events events) {
+                if (!active || player != preview) return;
+                if (events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED)
+                        && player.getPlaybackState() == Player.STATE_ENDED) {
+                    updatePlaybackCursor(player.getCurrentPosition());
+                }
+                if (events.contains(Player.EVENT_IS_PLAYING_CHANGED)
+                        || events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED)
+                        || events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED)) refreshPlayback();
+            }
+            @Override public void onPlayerError(PlaybackException error) {
+                if (preview != null) preview.pause();
+                if (active) Toast.makeText(OfflineAnalysisActivity.this, "无法播放这段录音", Toast.LENGTH_SHORT).show();
+            }
+        });
+    }
+
+    private boolean wantsPlayback() {
+        return preview != null && preview.getPlayWhenReady() && preview.getPlaybackState() != Player.STATE_ENDED;
+    }
+
+    private void seekPlaybackToCursor() {
+        if (preview != null && result != null) preview.seekTo(cursorTimeUs() / 1000);
+    }
+
+    private void refreshPlayback() {
+        playbackHandler.removeCallbacks(playbackTick);
+        updatePlaybackButton();
+        if (!active || preview == null || !preview.isPlaying()) return;
+        if (!scrubbing && !dragging) {
+            long positionMs = preview.getCurrentPosition();
+            long windowMs = AnalysisWindow.LENGTH_US / 1000;
+            int target = (int) Math.min(position.getMax(), positionMs / windowMs);
+            if (target != page) openWindow(target, 0);
+            else updatePlaybackCursor(positionMs);
+        }
+        playbackHandler.postDelayed(playbackTick, PLAYBACK_REFRESH_MS);
+    }
+
+    private void updatePlaybackCursor(long positionMs) {
+        if (result == null) return;
+        long span = Math.max(1, result.endUs - result.startUs);
+        long offset = Math.max(0, Math.min(span, positionMs * 1000 - result.startUs));
+        int progress = (int) (offset * SEEK_STEPS / span);
+        if (progress == cursorProgress) return;
+        cursorProgress = progress;
+        cursor.setProgress(progress);
+        showCursor();
+    }
+
+    private void updatePlaybackButton() {
+        boolean playing = wantsPlayback();
+        String label = playing ? "暂停" : "播放";
+        if (!label.contentEquals(play.getText())) play.setText(label);
+        play.setEnabled(playing || result != null);
     }
 
     private void load() {
@@ -227,6 +359,7 @@ public final class OfflineAnalysisActivity extends Activity {
         state.setText("正在分析…");
         state.setVisibility(View.VISIBLE);
         updateNavigation();
+        updatePlaybackButton();
         int request = generation;
         long startUs = startOf(page);
         String uri = getIntent().getStringExtra("recording_uri");
@@ -271,11 +404,17 @@ public final class OfflineAnalysisActivity extends Activity {
         cursor.setProgress(cursorProgress);
         showCursor();
         charts.setVisibility(View.VISIBLE);
+        if (preview != null && preview.getPlayWhenReady() && !dragging) {
+            updatePlaybackCursor(preview.getCurrentPosition());
+        }
+        updatePlaybackButton();
     }
 
     private void fail(int request, String message) {
         if (!active || request != generation) return;
         pending = null;
+        if (preview != null) preview.pause();
+        updatePlaybackButton();
         state.setText(message);
         retry.setVisibility(View.VISIBLE);
     }
@@ -285,7 +424,7 @@ public final class OfflineAnalysisActivity extends Activity {
                 ? (int) Math.min(Integer.MAX_VALUE - 1L, (durationUs - 1) / AnalysisWindow.LENGTH_US)
                 : page + (result != null ? 1 : 0);
         position.setMax(Math.max(page, maxPage));
-        position.setProgress(page);
+        if (!dragging) position.setProgress(page);
         position.setEnabled(position.getMax() > 0);
         previous.setEnabled(page > 0);
         next.setEnabled(page < position.getMax());
@@ -324,8 +463,12 @@ public final class OfflineAnalysisActivity extends Activity {
         pitch.setLayoutParams(size);
     }
 
+    private long cursorTimeUs() {
+        return result.startUs + (result.endUs - result.startUs) * cursorProgress / SEEK_STEPS;
+    }
+
     private void showCursor() {
-        long at = result.startUs + (result.endUs - result.startUs) * cursorProgress / SEEK_STEPS;
+        long at = cursorTimeUs();
         double seconds = at / 1_000_000.0;
         selection.setText(getString(R.string.analysis_cursor_position, time(at)));
         waveform.setCursor(seconds);

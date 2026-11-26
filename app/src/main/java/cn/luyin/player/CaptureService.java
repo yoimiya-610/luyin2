@@ -21,6 +21,7 @@ public final class CaptureService extends Service {
     private static final LiveAnalysis analysis=new LiveAnalysis();
     public static LiveAnalysis.Snapshot analysisSnapshot(){return analysis.snapshot();}
     private static CaptureService activeService;
+    static boolean isCapturing(){return activeService!=null&&activeService.pcm!=null;}
     private static boolean visualizationEnabled;
     public static void configureAnalysis(boolean enabled,boolean pitch){configureAnalysis(enabled,pitch,enabled);}
     public static void configureAnalysis(boolean enabled,boolean pitch,boolean visible){analysis.configure(enabled,pitch);visualizationEnabled=visible;if(activeService!=null){activeService.handler.removeCallbacks(activeService.sampleAmplitude);if(visible&&activeService.pcm!=null)activeService.handler.post(activeService.sampleAmplitude);}}

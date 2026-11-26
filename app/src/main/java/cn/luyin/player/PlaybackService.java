@@ -13,7 +13,10 @@ public final class PlaybackService extends MediaSessionService {
     private ExoPlayer player;
     private int consecutiveErrors;
     private static PlaybackService active;
-    public static void pauseForCapture(){if(active!=null&&active.player!=null)active.player.pause();}
+    public static void pauseForCapture(){
+        if(active!=null&&active.player!=null)active.player.pause();
+        OfflineAnalysisActivity.pausePreview();
+    }
     public static void removeHidden(){if(active==null||active.player==null)return;Library library=new Library(active);for(int i=active.player.getMediaItemCount()-1;i>=0;i--)if(library.isHidden(active.player.getMediaItemAt(i).mediaId))active.player.removeMediaItem(i);}
     private final android.os.Handler handler=new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable checkpoint=new Runnable(){public void run(){if(player!=null&&player.isPlaying()){savePosition();handler.postDelayed(this,5000);}}};
