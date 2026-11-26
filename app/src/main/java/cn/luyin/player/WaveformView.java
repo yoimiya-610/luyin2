@@ -14,11 +14,11 @@ public final class WaveformView extends View {
     public WaveformView(Context context){super(context);setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);setContentDescription("实时录音声音波形，尚未开始录音");}
     public void setSamples(float[] values,boolean active){if(recording==active&&java.util.Arrays.equals(samples,values))return;samples=values;recording=active;setContentDescription(active?"实时麦克风声音波形":"声音波形已暂停");invalidate();}
     void setWindow(AnalysisWindow.Result window) {
+        if (!offline) setContentDescription("已保存录音的声音波形，横轴为录音时间");
         offline=true;
         samples=window.peaks;
         start=window.startUs/1_000_000.0;
         end=window.endUs/1_000_000.0;
-        setContentDescription("已保存录音的声音波形，横轴为录音时间");
         invalidate();
     }
     void setCursor(double seconds){cursor=seconds;invalidate();}

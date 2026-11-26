@@ -33,6 +33,8 @@ import androidx.media3.common.util.UnstableApi;
 import androidx.media3.exoplayer.ExoPlayer;
 
 import java.io.FileNotFoundException;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
@@ -42,20 +44,25 @@ import java.util.concurrent.Future;
 public final class OfflineAnalysisActivity extends Activity {
     private static final int BG = 0xfff5f7f4, INK = 0xff193c33, MUTED = 0xff64746a;
     private static final int SEEK_STEPS = 1000;
+    private static final int TIMELINE_STEPS = 1_000_000;
+    private static final int CACHED_CHUNKS = 5;
     private static final long PLAYBACK_REFRESH_MS = 100;
     private static Player audiblePreview;
     private final Handler playbackHandler = new Handler(Looper.getMainLooper());
     private final Runnable playbackTick = this::refreshPlayback;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final LinkedHashMap<Long, AnalysisWindow.Result> chunks = new LinkedHashMap<>(8, .75f, true);
     private Future<?> pending;
-    private int generation, page, cursorProgress = -1;
-    private long durationUs;
-    private boolean spectrum = true, dragging, scrubbing, active;
+    private int generation;
+    private long durationUs, decodedThroughUs, viewStartUs, cursorUs, loadingStartUs = -1, failedStartUs = -1;
+    private String failureMessage;
+    private SoundFrame shownFrame;
+    private boolean spectrum = true, dragging, scrubbing, active, selectInitialCursor = true;
+    private boolean verifiedDuration;
     private AnalysisWindow.Result result;
     private TextView range, state, selection, pitchValue, stability;
-    private LinearLayout charts;
     private SeekBar position, cursor;
-    private Button previous, play, next, retry, mode, axis;
+    private Button play, retry, mode, axis;
     private WaveformView waveform;
     private SpectrogramView spectrogram;
     private PitchTraceView pitch;
@@ -80,10 +87,13 @@ public final class OfflineAnalysisActivity extends Activity {
         long durationMs = getIntent().getLongExtra("duration_ms", 0);
         durationUs = durationMs > 0 && durationMs <= Long.MAX_VALUE / 1000 ? durationMs * 1000 : 0;
         if (saved != null) {
-            page = saved.getInt("page");
-            cursorProgress = saved.getInt("cursor", -1);
+            viewStartUs = saved.getLong("viewStart");
+            cursorUs = saved.getLong("cursorUs");
+            selectInitialCursor = saved.getBoolean("selectInitialCursor", true);
             spectrum = saved.getBoolean("spectrum");
             durationUs = saved.getLong("duration");
+            verifiedDuration = saved.getBoolean("verifiedDuration");
+            decodedThroughUs = saved.getLong("decodedThrough");
         }
         buildPage();
     }
@@ -91,7 +101,7 @@ public final class OfflineAnalysisActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         active = true;
-        if (result == null) load();
+        updateTimeline();
     }
 
     @Override protected void onStop() {
@@ -108,7 +118,7 @@ public final class OfflineAnalysisActivity extends Activity {
 
     @Override protected void onPause() {
         if (preview != null && preview.getPlayWhenReady()) {
-            if (!scrubbing && !dragging) updatePlaybackCursor(preview.getCurrentPosition());
+            if (!scrubbing && !dragging) followPlayback();
             preview.pause();
         }
         super.onPause();
@@ -121,10 +131,13 @@ public final class OfflineAnalysisActivity extends Activity {
 
     @Override protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
-        out.putInt("page", page);
-        out.putInt("cursor", cursorProgress);
+        out.putLong("viewStart", viewStartUs);
+        out.putLong("cursorUs", cursorUs);
+        out.putBoolean("selectInitialCursor", selectInitialCursor);
         out.putBoolean("spectrum", spectrum);
         out.putLong("duration", durationUs);
+        out.putBoolean("verifiedDuration", verifiedDuration);
+        out.putLong("decodedThrough", decodedThroughUs);
     }
 
     private void buildPage() {
@@ -158,37 +171,40 @@ public final class OfflineAnalysisActivity extends Activity {
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         content.addView(title);
         LinearLayout navigation = card(content);
+        navigation.addView(heading("整段录音", 14));
         range = label(14, INK);
         navigation.addView(range);
-        position = slider("定位录音时间窗", navigation, 0);
+        position = slider("整段录音进度", navigation, TIMELINE_STEPS);
+        position.setKeyProgressIncrement(TIMELINE_STEPS / 1000);
         position.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onStartTrackingTouch(SeekBar seekBar) { dragging = true; }
             @Override public void onStopTrackingTouch(SeekBar seekBar) {
                 dragging = false;
-                selectPage(seekBar.getProgress());
+                finishSeek();
             }
             @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
                 if (!fromUser) return;
-                if (dragging) showRange(progress);
-                else selectPage(progress);
+                selectInitialCursor = false;
+                cursorUs = Math.round((double) progress / TIMELINE_STEPS * timelineSpanUs());
+                centerViewport();
+                updateTimeline();
+                if (!dragging) finishSeek();
             }
         });
-        LinearLayout paging = row();
-        previous = button("上一窗", () -> selectPage(page - 1));
+        LinearLayout controls = row();
         play = button("播放", this::togglePlayback);
-        next = button("下一窗", () -> selectPage(page + 1));
-        paging.addView(previous, weighted());
-        paging.addView(play, weighted());
-        paging.addView(next, weighted());
-        navigation.addView(paging);
-
+        controls.addView(play);
         state = label(14, MUTED);
         state.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        content.addView(state);
-        retry = button("重试", this::load);
-        content.addView(retry);
+        controls.addView(state, weighted());
+        retry = button("重试", () -> {
+            failedStartUs = -1;
+            updateTimeline();
+        });
+        controls.addView(retry);
+        navigation.addView(controls);
 
-        charts = column();
+        LinearLayout charts = column();
         content.addView(charts);
         LinearLayout graphCard = card(charts);
         mode = button("", () -> {
@@ -207,18 +223,20 @@ public final class OfflineAnalysisActivity extends Activity {
         selection = label(14, INK);
         selection.setPadding(0, dp(10), 0, 0);
         graphCard.addView(selection);
-        cursor = slider("窗内分析游标", graphCard, SEEK_STEPS);
+        cursor = slider("当前图表分析游标", graphCard, SEEK_STEPS);
+        cursor.setKeyProgressIncrement(SEEK_STEPS / 100);
         cursor.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onStartTrackingTouch(SeekBar seekBar) { scrubbing = true; }
             @Override public void onStopTrackingTouch(SeekBar seekBar) {
                 scrubbing = false;
-                seekPlaybackToCursor();
+                finishSeek();
             }
             @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
                 if (fromUser && result != null) {
-                    cursorProgress = progress;
-                    showCursor();
-                    if (!scrubbing) seekPlaybackToCursor();
+                    selectInitialCursor = false;
+                    cursorUs = viewStartUs + (viewEndUs() - viewStartUs) * progress / SEEK_STEPS;
+                    updateTimeline();
+                    if (!scrubbing) finishSeek();
                 }
             }
         });
@@ -251,29 +269,13 @@ public final class OfflineAnalysisActivity extends Activity {
         setContentView(root);
     }
 
-    private void selectPage(int target) {
-        if (target == page || target < 0 || target > position.getMax()) {
-            showRange(page);
-            return;
-        }
-        boolean playing = wantsPlayback();
-        if (playing) preview.seekTo(startOf(target) / 1000);
-        openWindow(target, playing ? 0 : -1);
-    }
-
-    private void openWindow(int target, int progress) {
-        page = target;
-        cursorProgress = progress;
-        load();
-    }
-
     private void togglePlayback() {
         if (wantsPlayback()) {
-            updatePlaybackCursor(preview.getCurrentPosition());
+            followPlayback();
             preview.pause();
             return;
         }
-        if (result == null) return;
+        if (chunks.isEmpty()) return;
         if (CaptureService.isCapturing()) {
             Toast.makeText(this, "请先暂停录音再播放", Toast.LENGTH_SHORT).show();
             return;
@@ -281,8 +283,12 @@ public final class OfflineAnalysisActivity extends Activity {
         PlaybackService.pauseForCapture();
         if (preview == null) preparePlayback();
         audiblePreview = preview;
-        long startUs = cursorProgress == SEEK_STEPS ? result.startUs : cursorTimeUs();
-        preview.seekTo(startUs / 1000);
+        if (durationUs > 0 && cursorUs >= durationUs) {
+            cursorUs = 0;
+            viewStartUs = 0;
+            updateTimeline();
+        }
+        preview.seekTo(cursorUs / 1000);
         if (preview.getPlaybackState() == Player.STATE_IDLE) preview.prepare();
         preview.play();
     }
@@ -296,9 +302,15 @@ public final class OfflineAnalysisActivity extends Activity {
         preview.addListener(new Player.Listener() {
             @Override public void onEvents(Player player, Player.Events events) {
                 if (!active || player != preview) return;
+                if (durationUs == 0 && player.getDuration() > 0) {
+                    durationUs = player.getDuration() * 1000;
+                    cursorUs = Math.min(cursorUs, durationUs);
+                    viewStartUs = Math.min(viewStartUs, maxViewStartUs());
+                    updateTimeline();
+                }
                 if (events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED)
-                        && player.getPlaybackState() == Player.STATE_ENDED) {
-                    updatePlaybackCursor(player.getCurrentPosition());
+                        && player.getPlaybackState() == Player.STATE_ENDED && !dragging && !scrubbing) {
+                    followPlayback();
                 }
                 if (events.contains(Player.EVENT_IS_PLAYING_CHANGED)
                         || events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED)
@@ -315,53 +327,39 @@ public final class OfflineAnalysisActivity extends Activity {
         return preview != null && preview.getPlayWhenReady() && preview.getPlaybackState() != Player.STATE_ENDED;
     }
 
-    private void seekPlaybackToCursor() {
-        if (preview != null && result != null) preview.seekTo(cursorTimeUs() / 1000);
+    private void finishSeek() {
+        if (preview != null) preview.seekTo(cursorUs / 1000);
+        updateTimeline();
     }
 
     private void refreshPlayback() {
         playbackHandler.removeCallbacks(playbackTick);
         updatePlaybackButton();
         if (!active || preview == null || !preview.isPlaying()) return;
-        if (!scrubbing && !dragging) {
-            long positionMs = preview.getCurrentPosition();
-            long windowMs = AnalysisWindow.LENGTH_US / 1000;
-            int target = (int) Math.min(position.getMax(), positionMs / windowMs);
-            if (target != page) openWindow(target, 0);
-            else updatePlaybackCursor(positionMs);
-        }
+        if (!scrubbing && !dragging) followPlayback();
         playbackHandler.postDelayed(playbackTick, PLAYBACK_REFRESH_MS);
     }
 
-    private void updatePlaybackCursor(long positionMs) {
-        if (result == null) return;
-        long span = Math.max(1, result.endUs - result.startUs);
-        long offset = Math.max(0, Math.min(span, positionMs * 1000 - result.startUs));
-        int progress = (int) (offset * SEEK_STEPS / span);
-        if (progress == cursorProgress) return;
-        cursorProgress = progress;
-        cursor.setProgress(progress);
-        showCursor();
+    private void followPlayback() {
+        cursorUs = preview.getCurrentPosition() * 1000;
+        if (durationUs > 0) cursorUs = Math.min(cursorUs, durationUs);
+        if (cursorUs < viewStartUs || cursorUs > viewStartUs + AnalysisWindow.LENGTH_US / 2) {
+            centerViewport();
+        }
+        updateTimeline();
     }
 
     private void updatePlaybackButton() {
         boolean playing = wantsPlayback();
         String label = playing ? "暂停" : "播放";
         if (!label.contentEquals(play.getText())) play.setText(label);
-        play.setEnabled(playing || result != null);
+        play.setEnabled(playing || !chunks.isEmpty());
     }
 
-    private void load() {
+    private void load(long startUs) {
         cancel();
-        result = null;
-        charts.setVisibility(View.GONE);
-        retry.setVisibility(View.GONE);
-        state.setText("正在分析…");
-        state.setVisibility(View.VISIBLE);
-        updateNavigation();
-        updatePlaybackButton();
+        loadingStartUs = startUs;
         int request = generation;
-        long startUs = startOf(page);
         String uri = getIntent().getStringExtra("recording_uri");
         long fallbackMs = getIntent().getLongExtra("duration_ms", 0);
         pending = worker.submit(() -> {
@@ -374,8 +372,8 @@ public final class OfflineAnalysisActivity extends Activity {
             } catch (SecurityException | FileNotFoundException e) {
                 runOnUiThread(() -> fail(request, "无法读取录音，请检查文件是否仍在原处或重新授权。"));
             } catch (Exception e) {
-                android.util.Log.w("OfflineAnalysis", "Could not analyze window: " + e.getClass().getSimpleName());
-                runOnUiThread(() -> fail(request, "这个时间窗解码失败，请重试。"));
+                android.util.Log.w("OfflineAnalysis", "Could not analyze audio: " + e.getClass().getSimpleName());
+                runOnUiThread(() -> fail(request, "此处解码失败"));
             }
         });
     }
@@ -384,64 +382,99 @@ public final class OfflineAnalysisActivity extends Activity {
         generation++;
         if (pending != null) pending.cancel(true);
         pending = null;
+        loadingStartUs = -1;
     }
 
     private void complete(int request, AnalysisWindow.Result value) {
         if (!active || request != generation) return;
         pending = null;
-        result = value;
-        durationUs = value.durationUs;
-        updateNavigation();
-        state.setVisibility(View.GONE);
-        waveform.setWindow(value);
-        spectrogram.setWindow(value);
-        pitch.setWindow(value);
-        if (cursorProgress < 0) {
-            long span = Math.max(1, value.endUs - value.startUs);
-            double offset = value.initialCursorSeconds() * 1_000_000 - value.startUs;
-            cursorProgress = (int) Math.max(0, Math.min(SEEK_STEPS, Math.round(offset * SEEK_STEPS / span)));
+        loadingStartUs = -1;
+        chunks.put(value.startUs, value);
+        if (chunks.size() > CACHED_CHUNKS) chunks.remove(chunks.keySet().iterator().next());
+        decodedThroughUs = Math.max(decodedThroughUs, value.endUs);
+        if (selectInitialCursor) {
+            cursorUs = Math.round(value.initialCursorSeconds() * 1_000_000);
+            selectInitialCursor = false;
         }
-        cursor.setProgress(cursorProgress);
-        showCursor();
-        charts.setVisibility(View.VISIBLE);
-        if (preview != null && preview.getPlayWhenReady() && !dragging) {
-            updatePlaybackCursor(preview.getCurrentPosition());
+        if (value.durationUs > 0 && (value.reachedEnd || !verifiedDuration)) {
+            durationUs = value.durationUs;
+            verifiedDuration = value.reachedEnd;
+            cursorUs = Math.min(cursorUs, durationUs);
+            viewStartUs = Math.min(viewStartUs, maxViewStartUs());
         }
-        updatePlaybackButton();
+        result = null;
+        updateTimeline();
     }
 
     private void fail(int request, String message) {
         if (!active || request != generation) return;
         pending = null;
-        if (preview != null) preview.pause();
+        failedStartUs = loadingStartUs;
+        loadingStartUs = -1;
+        failureMessage = message;
+        updateTimeline();
+    }
+
+    private void updateTimeline() {
+        long endUs = viewEndUs();
+        long first = chunkStart(viewStartUs);
+        long last = chunkStart(Math.max(viewStartUs, endUs - 1));
+        AnalysisWindow.Result left = chunks.get(first);
+        AnalysisWindow.Result right = first == last ? null : chunks.get(last);
+        if (result == null || result.startUs != viewStartUs || result.endUs != endUs) {
+            ArrayList<AnalysisWindow.Result> visible = new ArrayList<>(2);
+            if (left != null) visible.add(left);
+            if (right != null) visible.add(right);
+            result = AnalysisWindow.viewport(viewStartUs, endUs, durationUs, visible);
+            waveform.setWindow(result);
+            spectrogram.setWindow(result);
+            pitch.setWindow(result);
+        }
+        long timelineUs = timelineSpanUs();
+        position.setEnabled(timelineUs > 0);
+        if (!dragging && timelineUs > 0) {
+            position.setProgress((int) Math.round((double) Math.min(cursorUs, timelineUs) / timelineUs * TIMELINE_STEPS));
+        }
+        if (!scrubbing) cursor.setProgress((int) ((cursorUs - viewStartUs) * SEEK_STEPS / Math.max(1, endUs - viewStartUs)));
+        range.setText(durationUs > 0 ? getString(R.string.analysis_playback_position, time(cursorUs), time(durationUs)) : time(cursorUs));
+        showCursor();
         updatePlaybackButton();
-        state.setText(message);
-        retry.setVisibility(View.VISIBLE);
+
+        boolean missing = left == null || (first != last && right == null);
+        boolean failed = failedStartUs >= first && failedStartUs <= last;
+        retry.setVisibility(failed ? View.VISIBLE : View.GONE);
+        String status = failed ? failureMessage : missing ? "正在分析…" : "";
+        if (!status.contentEquals(state.getText())) state.setText(status);
+        if (!active || dragging || scrubbing || failed) return;
+        if (missing) {
+            long selected = chunkStart(Math.min(cursorUs, endUs - 1));
+            long needed = !chunks.containsKey(selected) ? selected : left == null ? first : last;
+            if (loadingStartUs < first || loadingStartUs > last) load(needed);
+        } else if (wantsPlayback() && pending == null && durationUs > 0) {
+            long following = last + AnalysisWindow.LENGTH_US;
+            if (following < durationUs && following != failedStartUs && !chunks.containsKey(following)) load(following);
+        }
     }
 
-    private void updateNavigation() {
-        int maxPage = durationUs > 0
-                ? (int) Math.min(Integer.MAX_VALUE - 1L, (durationUs - 1) / AnalysisWindow.LENGTH_US)
-                : page + (result != null ? 1 : 0);
-        position.setMax(Math.max(page, maxPage));
-        if (!dragging) position.setProgress(page);
-        position.setEnabled(position.getMax() > 0);
-        previous.setEnabled(page > 0);
-        next.setEnabled(page < position.getMax());
-        showRange(page);
+    private static long chunkStart(long atUs) {
+        return atUs / AnalysisWindow.LENGTH_US * AnalysisWindow.LENGTH_US;
     }
 
-    private static long startOf(int page) {
-        return page * AnalysisWindow.LENGTH_US;
+    private void centerViewport() {
+        viewStartUs = Math.max(0, Math.min(maxViewStartUs(), cursorUs - AnalysisWindow.LENGTH_US / 2));
     }
 
-    private void showRange(int index) {
-        long start = startOf(index);
-        long end = result != null && index == page ? result.endUs
-                : durationUs > start ? Math.min(start + AnalysisWindow.LENGTH_US, durationUs) : start + AnalysisWindow.LENGTH_US;
-        range.setText(durationUs > 0
-                ? getString(R.string.analysis_window_range_total, time(start), time(end), time(durationUs))
-                : getString(R.string.analysis_window_range, time(start), time(end)));
+    private long maxViewStartUs() {
+        return durationUs > 0 ? Math.max(0, durationUs - AnalysisWindow.LENGTH_US) : Long.MAX_VALUE;
+    }
+
+    private long timelineSpanUs() {
+        return durationUs > 0 ? durationUs : decodedThroughUs;
+    }
+
+    private long viewEndUs() {
+        long endUs = viewStartUs + AnalysisWindow.LENGTH_US;
+        return durationUs > 0 ? Math.min(durationUs, endUs) : endUs;
     }
 
     private static String time(long us) {
@@ -463,18 +496,15 @@ public final class OfflineAnalysisActivity extends Activity {
         pitch.setLayoutParams(size);
     }
 
-    private long cursorTimeUs() {
-        return result.startUs + (result.endUs - result.startUs) * cursorProgress / SEEK_STEPS;
-    }
-
     private void showCursor() {
-        long at = cursorTimeUs();
-        double seconds = at / 1_000_000.0;
-        selection.setText(getString(R.string.analysis_cursor_position, time(at)));
+        double seconds = cursorUs / 1_000_000.0;
+        selection.setText(getString(R.string.analysis_cursor_position, time(cursorUs)));
         waveform.setCursor(seconds);
         spectrogram.setCursor(seconds);
         pitch.setCursor(seconds);
         SoundFrame frame = result.frameAt(seconds);
+        if (frame == shownFrame && pitchValue.length() > 0) return;
+        shownFrame = frame;
         if (frame == null) pitchValue.setText("此位置没有分析数据");
         else if (frame.pitchHz <= 0) pitchValue.setText("未检测到有效音高");
         else pitchValue.setText(String.format(Locale.ROOT, "%.1f Hz  %s  %+.0f 音分",

@@ -16,14 +16,16 @@ public final class SpectrogramView extends View {
     private AnalysisWindow.Result window;
     private double cursor;
     private boolean pitch;
+    private boolean bitmapDirty;
+    private double columnTopHz;
     private java.util.IdentityHashMap<SoundFrame,int[]> columns=new java.util.IdentityHashMap<>();
     public SpectrogramView(Context context){super(context);setContentDescription("实时声谱图，横轴时间，纵轴频率，颜色表示 dBFS 幅度");setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);}
     public void setSnapshot(LiveAnalysis.Snapshot value,boolean pitch){if(snapshot==value&&this.pitch==pitch)return;snapshot=value;this.pitch=pitch;rebuild();invalidate();}
     void setWindow(AnalysisWindow.Result value) {
+        if(window==null)setContentDescription("已保存录音的声谱图，横轴为录音时间，纵轴为频率，颜色表示 dBFS 幅度");
         window=value;
         pitch=true;
-        setContentDescription("已保存录音的声谱图，横轴为录音时间，纵轴为频率，颜色表示 dBFS 幅度");
-        rebuild();
+        bitmapDirty=true;
         invalidate();
     }
     void setCursor(double seconds){cursor=seconds;invalidate();}
@@ -37,6 +39,8 @@ public final class SpectrogramView extends View {
         java.util.Arrays.fill(pixels,0xff102f2a);
         java.util.List<SoundFrame> frames=frames();
         SoundFrame latest=frames.isEmpty()?null:frames.get(frames.size()-1);
+        double topHz=topHz(latest);
+        if(window!=null&&columnTopHz!=topHz){columns.clear();columnTopHz=topHz;}
         java.util.IdentityHashMap<SoundFrame,int[]> retained=new java.util.IdentityHashMap<>();
         double start=start(latest),span=end(latest)-start;
         if(span>0){
@@ -46,7 +50,7 @@ public final class SpectrogramView extends View {
                 int first=Math.max(0,(int)Math.round((f.seconds-before-start)/span*239));
                 int last=Math.min(239,(int)Math.round((f.seconds+half-start)/span*239));
                 if(last<first)continue;
-                int[] column=columns.get(f);if(column==null)column=column(f,topHz(window==null?f:latest));retained.put(f,column);
+                int[] column=columns.get(f);if(column==null)column=column(f,window==null?topHz(f):topHz);retained.put(f,column);
                 for(int y=0;y<256;y++)java.util.Arrays.fill(pixels,y*240+first,y*240+last+1,column[y]);
             }
         }columns=retained;bitmap.setPixels(pixels,0,240,0,0,240,256);
@@ -57,6 +61,7 @@ public final class SpectrogramView extends View {
     private static int color(float db){float t=Math.max(0,Math.min(1,(db+90)/90f));float p=t*(COLORS.length-1);int i=Math.min(COLORS.length-2,(int)p);float a=p-i;int c=COLORS[i],d=COLORS[i+1];return Color.rgb((int)(Color.red(c)*(1-a)+Color.red(d)*a),(int)(Color.green(c)*(1-a)+Color.green(d)*a),(int)(Color.blue(c)*(1-a)+Color.blue(d)*a));}
     @Override protected void onDraw(Canvas canvas){
         super.onDraw(canvas);float dp=getResources().getDisplayMetrics().density;float left=34*dp,top=4*dp,right=getWidth()-5*dp,bottom=getHeight()-24*dp;if(right<=left||bottom<=top)return;
+        if(bitmapDirty){rebuild();bitmapDirty=false;}
         bounds.set(left,top,right,bottom);paint.setFilterBitmap(false);canvas.drawBitmap(bitmap,null,bounds,paint);
         java.util.List<SoundFrame> frames=frames();SoundFrame latest=frames.isEmpty()?null:frames.get(frames.size()-1);
         double maxHz=topHz(latest),start=start(latest),end=end(latest),span=end-start;

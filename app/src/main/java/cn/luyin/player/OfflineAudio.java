@@ -34,11 +34,12 @@ final class OfflineAudio {
             if (durationUs <= 0 && fallbackMs > 0 && fallbackMs <= Long.MAX_VALUE / 1000) {
                 durationUs = fallbackMs * 1000;
             }
-            if (startUs > 0) {
+            long decodeStartUs = Math.max(0, startUs - AnalysisWindow.HISTORY_US);
+            if (decodeStartUs > 0) {
                 // Leave a short decoder preroll for codecs that use preceding frames.
-                extractor.seekTo(origin + Math.max(0, startUs - 250_000), MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+                extractor.seekTo(origin + Math.max(0, decodeStartUs - 250_000), MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
             }
-            AnalysisWindow window = new AnalysisWindow(startUs, durationUs);
+            AnalysisWindow window = new AnalysisWindow(startUs, durationUs, decodeStartUs);
             String mime = track.getString(MediaFormat.KEY_MIME);
             boolean eof = MediaFormat.MIMETYPE_AUDIO_RAW.equals(mime)
                     ? readRaw(extractor, window, track, origin)

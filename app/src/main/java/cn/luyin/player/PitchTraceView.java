@@ -14,7 +14,7 @@ public final class PitchTraceView extends View {
     public PitchTraceView(Context context){super(context);setContentDescription("最近五秒音高轨迹，40 至 1800 Hz");}
     public void setSnapshot(LiveAnalysis.Snapshot value){if(snapshot!=value){snapshot=value;invalidate();}}
     public void setNoteAxis(boolean notes){if(this.notes!=notes){this.notes=notes;describeAxis();invalidate();}}
-    void setWindow(AnalysisWindow.Result value){window=value;describeAxis();invalidate();}
+    void setWindow(AnalysisWindow.Result value){boolean first=window==null;window=value;if(first)describeAxis();invalidate();}
     void setCursor(double seconds){cursor=seconds;invalidate();}
     private void describeAxis(){
         String scope=window==null?"最近五秒":"已保存录音的";

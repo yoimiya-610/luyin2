@@ -7,6 +7,7 @@ import android.widget.Button;
 import java.io.File;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import org.junit.Test;
@@ -103,6 +104,26 @@ public class OfflineAnalysisTest {
 
         assertEquals(0, result.frameAt(1).pitchHz, 0);
         assertEquals(440, result.frameAt(result.initialCursorSeconds()).pitchHz, 2);
+    }
+
+    @Test public void scrollingViewportJoinsBothChunksAndRetainsStabilityAcrossTheirBoundary() throws Exception {
+        long duration = 24_000_000;
+        AnalysisWindow first = new AnalysisWindow(0, duration);
+        AnalysisWindow second = new AnalysisWindow(12_000_000, duration, 6_700_000);
+        addTone(first, 96_000, 0, 0);
+        addTone(second, 138_400, 53_600, 6_700_000);
+
+        AnalysisWindow.Result viewport = AnalysisWindow.viewport(7_300_000, 19_300_000, duration,
+                List.of(first.finish(duration, false), second.finish(duration, false)));
+
+        assertEquals(7_300_000, viewport.startUs);
+        assertEquals(19_300_000, viewport.endUs);
+        assertEquals(.49f, viewport.peaks[46], .01f);
+        assertEquals(.49f, viewport.peaks[47], .01f);
+        assertEquals(440, viewport.frameAt(11.95).pitchHz, 2);
+        SoundFrame afterBoundary = viewport.frameAt(12.05);
+        assertEquals(440, afterBoundary.pitchHz, 2);
+        assertTrue(afterBoundary.stability.frames >= 90);
     }
 
     private static void addTone(AnalysisWindow window, int count, int offset, long timestamp) throws InterruptedException {
