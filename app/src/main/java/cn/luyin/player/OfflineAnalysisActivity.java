@@ -17,6 +17,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
+import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -83,6 +84,7 @@ public final class OfflineAnalysisActivity extends Activity {
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         settings = getSharedPreferences("analysis_settings", MODE_PRIVATE);
         long durationMs = getIntent().getLongExtra("duration_ms", 0);
         durationUs = durationMs > 0 && durationMs <= Long.MAX_VALUE / 1000 ? durationMs * 1000 : 0;
