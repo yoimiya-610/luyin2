@@ -1,9 +1,9 @@
 <resources>
     <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>
-        <item name="android:colorAccent">#197568</item>
+        <item name="android:colorAccent">#20634F</item>
         <item name="android:windowLightStatusBar">true</item>
-        <item name="android:statusBarColor">#F5F7F4</item>
+        <item name="android:statusBarColor">#F3F6F2</item>
         <item name="android:navigationBarColor">#FFFFFF</item>
         <item name="android:windowLightNavigationBar">true</item>
         <item name="android:windowActionModeOverlay">true</item>
@@ -11,7 +11,7 @@
         <item name="android:alertDialogTheme">@style/AppDialogTheme</item>
     </style>
     <style name="AppDialogTheme" parent="android:style/Theme.Material.Light.Dialog.Alert">
-        <item name="android:colorAccent">#197568</item>
+        <item name="android:colorAccent">#20634F</item>
         <item name="android:listDividerAlertDialog">@drawable/dialog_option_divider</item>
     </style>
 </resources>

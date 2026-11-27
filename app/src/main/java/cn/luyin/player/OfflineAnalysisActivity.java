@@ -1,5 +1,7 @@
 package cn.luyin.player;
 
+import static cn.luyin.player.UiStyle.*;
+
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
@@ -7,7 +9,6 @@ import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -19,6 +20,7 @@ import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
@@ -43,7 +45,6 @@ import java.util.concurrent.Future;
 
 @UnstableApi
 public final class OfflineAnalysisActivity extends Activity {
-    private static final int BG = 0xfff5f7f4, INK = 0xff193c33, MUTED = 0xff64746a;
     private static final int SEEK_STEPS = 1000;
     private static final int TIMELINE_STEPS = 1_000_000;
     private static final int CACHED_CHUNKS = 5;
@@ -63,7 +64,7 @@ public final class OfflineAnalysisActivity extends Activity {
     private AnalysisWindow.Result result;
     private TextView range, state, selection, pitchValue, stability;
     private SeekBar position, cursor;
-    private Button play, retry, mode, axis;
+    private Button play, retry, waveMode, spectrumMode, axis;
     private WaveformView waveform;
     private SpectrogramView spectrogram;
     private PitchTraceView pitch;
@@ -156,10 +157,18 @@ public final class OfflineAnalysisActivity extends Activity {
             return insets;
         });
         LinearLayout header = row();
-        Button back = button("‹ 返回", this::finish);
+        header.setPadding(dp(8), dp(8), dp(16), dp(6));
+        FrameLayout back = new FrameLayout(this);
         back.setContentDescription("返回录音列表");
-        header.addView(back);
-        header.addView(heading("离线分析", 22));
+        back.setFocusable(true);
+        back.setBackground(UiStyle.ripple(this, Color.TRANSPARENT, 14, Color.TRANSPARENT));
+        back.addView(new IconView(this, IconView.BACK, TEAL),
+                new FrameLayout.LayoutParams(dp(23), dp(23), Gravity.CENTER));
+        back.setOnClickListener(view -> finish());
+        header.addView(back, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        TextView heading = heading("离线分析", 27);
+        heading.setAccessibilityHeading(true);
+        header.addView(heading, weighted());
         root.addView(header);
 
         ScrollView scroll = new ScrollView(this);
@@ -168,14 +177,17 @@ public final class OfflineAnalysisActivity extends Activity {
         content.setPadding(dp(16), 0, dp(16), dp(24));
         scroll.addView(content);
 
+        LinearLayout navigation = card(content);
         TextView title = heading(getIntent().getStringExtra(Intent.EXTRA_TITLE), 18);
         title.setMaxLines(2);
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        content.addView(title);
-        LinearLayout navigation = card(content);
-        navigation.addView(heading("整段录音", 14));
-        range = label(14, INK);
-        navigation.addView(range);
+        navigation.addView(title);
+        LinearLayout timelineHeading = row();
+        timelineHeading.setPadding(0, dp(8), 0, 0);
+        timelineHeading.addView(label("整段录音", 13, MUTED), weighted());
+        range = label(13, TEAL);
+        timelineHeading.addView(range);
+        navigation.addView(timelineHeading);
         position = slider("整段录音进度", navigation, TIMELINE_STEPS);
         position.setKeyProgressIncrement(TIMELINE_STEPS / 1000);
         position.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
@@ -194,9 +206,10 @@ public final class OfflineAnalysisActivity extends Activity {
             }
         });
         LinearLayout controls = row();
-        play = button("播放", this::togglePlayback);
+        play = UiStyle.button(this, "播放", this::togglePlayback, true);
         controls.addView(play);
-        state = label(14, MUTED);
+        state = label(13, MUTED);
+        state.setPadding(dp(10), 0, dp(6), 0);
         state.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         controls.addView(state, weighted());
         retry = button("重试", () -> {
@@ -209,11 +222,22 @@ public final class OfflineAnalysisActivity extends Activity {
         LinearLayout charts = column();
         content.addView(charts);
         LinearLayout graphCard = card(charts);
-        mode = button("", () -> {
-            spectrum = !spectrum;
+        LinearLayout modes = row();
+        waveMode = button("波形", () -> {
+            spectrum = false;
             updateGraph();
         });
-        graphCard.addView(mode, new LinearLayout.LayoutParams(-2, -2));
+        spectrumMode = button("声谱图", () -> {
+            spectrum = true;
+            updateGraph();
+        });
+        LinearLayout.LayoutParams waveSpace = weighted();
+        waveSpace.rightMargin = dp(4);
+        modes.addView(waveMode, waveSpace);
+        modes.addView(spectrumMode, weighted());
+        LinearLayout.LayoutParams modeSpace = new LinearLayout.LayoutParams(-1, -2);
+        modeSpace.bottomMargin = dp(8);
+        graphCard.addView(modes, modeSpace);
         int chartHeight = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE ? 240 : 210;
         waveform = new WaveformView(this);
         spectrogram = new SpectrogramView(this);
@@ -222,7 +246,7 @@ public final class OfflineAnalysisActivity extends Activity {
         graphCard.addView(waveform, new LinearLayout.LayoutParams(-1, dp(chartHeight)));
         graphCard.addView(spectrogram, new LinearLayout.LayoutParams(-1, dp(chartHeight)));
         updateGraph();
-        selection = label(14, INK);
+        selection = label(13, TEAL);
         selection.setPadding(0, dp(10), 0, 0);
         graphCard.addView(selection);
         cursor = slider("当前图表分析游标", graphCard, SEEK_STEPS);
@@ -486,7 +510,12 @@ public final class OfflineAnalysisActivity extends Activity {
     private void updateGraph() {
         waveform.setVisibility(spectrum ? View.GONE : View.VISIBLE);
         spectrogram.setVisibility(spectrum ? View.VISIBLE : View.GONE);
-        mode.setText(spectrum ? "声谱图 / 切换波形" : "波形 / 切换声谱图");
+        for (Button choice : new Button[]{waveMode, spectrumMode}) {
+            boolean selected = choice == spectrumMode ? spectrum : !spectrum;
+            choice.setSelected(selected);
+            choice.setTextColor(selected ? Color.WHITE : INK);
+            choice.setBackground(UiStyle.ripple(this, selected ? TEAL : SOFT, 13, Color.TRANSPARENT));
+        }
     }
 
     private void updatePitchAxis() {
@@ -524,7 +553,7 @@ public final class OfflineAnalysisActivity extends Activity {
         return Double.isFinite(value) ? String.format(Locale.ROOT, "%.1f %s", value, unit) : "—";
     }
 
-    private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
+    private int dp(int value) { return UiStyle.dp(this, value); }
     private LinearLayout column() {
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
@@ -538,21 +567,15 @@ public final class OfflineAnalysisActivity extends Activity {
     private LinearLayout.LayoutParams weighted() { return new LinearLayout.LayoutParams(0, -2, 1); }
     private LinearLayout card(LinearLayout parent) {
         LinearLayout layout = column();
-        layout.setPadding(dp(12), dp(10), dp(12), dp(10));
-        layout.setBackground(surface(Color.WHITE));
+        layout.setPadding(dp(12), dp(12), dp(12), dp(12));
+        layout.setBackground(UiStyle.shape(this, Color.WHITE, 18, LINE));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
         params.topMargin = dp(10);
         parent.addView(layout, params);
         return layout;
     }
-    private GradientDrawable surface(int color) {
-        GradientDrawable background = new GradientDrawable();
-        background.setColor(color);
-        background.setCornerRadius(dp(16));
-        return background;
-    }
     private void darkGraph(View graph) {
-        graph.setBackground(surface(0xff102f2a));
+        graph.setBackground(UiStyle.shape(this, 0xff102f2a, 13, Color.TRANSPARENT));
         graph.setClipToOutline(true);
     }
     private SeekBar slider(String description, LinearLayout parent, int max) {
@@ -572,13 +595,15 @@ public final class OfflineAnalysisActivity extends Activity {
         TextView label = new TextView(this);
         label.setTextSize(size);
         label.setTextColor(color);
+        label.setFontFeatureSettings("tnum");
+        return label;
+    }
+    private TextView label(String text, int size, int color) {
+        TextView label = label(size, color);
+        label.setText(text);
         return label;
     }
     private Button button(String text, Runnable action) {
-        Button button = new Button(this);
-        button.setText(text);
-        button.setAllCaps(false);
-        button.setOnClickListener(view -> action.run());
-        return button;
+        return UiStyle.button(this, text, action, false);
     }
 }

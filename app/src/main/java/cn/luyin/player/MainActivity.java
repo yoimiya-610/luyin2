@@ -1,5 +1,7 @@
 package cn.luyin.player;
 
+import static cn.luyin.player.UiStyle.*;
+
 import android.Manifest;
 import android.app.*;
 import android.content.*;
@@ -7,6 +9,7 @@ import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.InsetDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.content.res.ColorStateList;
 import android.net.Uri;
@@ -25,12 +28,11 @@ import java.util.concurrent.*;
 public final class MainActivity extends Activity {
     private static final int LIBRARY=0,STUDIO=1,PLAYER=2,PRESETS=3;
     private static final String PROJECT_URL="https://github.com/yoimiya-610/luyin2";
-    private final int BG=0xfff5f7f4,INK=0xff193c33,TEAL=0xff21785c,MUTED=0xff64746a,FOREST=0xff153f34,MINT=0xffb4edc6;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final Handler handler=new Handler(Looper.getMainLooper());
     private Library library;
     private FolderStore folders;
-    private Button folderSelector,formatButton;
+    private Button folderSelector,formatButton,importAction,savePresetAction;
     private String folderId=FolderStore.ALL;
     private List<Recording> catalog=new ArrayList<>(),queue=new ArrayList<>(),visibleCatalog=new ArrayList<>();
     private List<Preset> savedPresets=new ArrayList<>();
@@ -91,7 +93,7 @@ public final class MainActivity extends Activity {
         buildUi();connect();render();scan();handleIncoming(getIntent());
         if(!CaptureService.running)worker.execute(()->{try{String message=CaptureService.recoverInterrupted(this);if(!message.isEmpty())runOnUiThread(()->{if(!destroyed){toast(message);scan();}});}catch(Exception e){runOnUiThread(()->{if(!destroyed)toast("上次录音恢复失败，请保留数据并重试");});}});
     }
-    private int dp(int n){return (int)(n*getResources().getDisplayMetrics().density+.5f);}
+    private int dp(int n){return UiStyle.dp(this,n);}
     private TextView text(String value,int size,int color){TextView v=new TextView(this);v.setText(value);v.setTextSize(size);v.setTextColor(color);v.setFontFeatureSettings("tnum");return v;}
     private TextView bold(String value,int size,int color){TextView v=text(value,size,color);v.setTypeface(null,Typeface.BOLD);return v;}
     private static void setTextIfChanged(TextView view,CharSequence value){
@@ -106,46 +108,181 @@ public final class MainActivity extends Activity {
     }
     private LinearLayout column(){LinearLayout v=new LinearLayout(this);v.setOrientation(LinearLayout.VERTICAL);v.setClipChildren(false);v.setClipToPadding(false);return v;}
     private LinearLayout line(){LinearLayout v=new LinearLayout(this);v.setGravity(Gravity.CENTER_VERTICAL);v.setClipChildren(false);v.setClipToPadding(false);return v;}
-    private GradientDrawable background(int color,int radius){GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(radius));return d;}
-    private void surface(View v,int color,int radius){GradientDrawable d=background(color,radius);if(color==Color.WHITE)d.setStroke(dp(1),0xffe5ebe4);v.setBackground(d);}
+    private GradientDrawable background(int color,int radius){return UiStyle.shape(this,color,radius,Color.TRANSPARENT);}
+    private void surface(View v,int color,int radius){v.setBackground(UiStyle.shape(this,color,radius,color==Color.WHITE?LINE:Color.TRANSPARENT));}
     private void gap(LinearLayout parent,int height){parent.addView(new View(this),new LinearLayout.LayoutParams(1,dp(height)));}
-    private Button button(String label,Runnable action){
-        Button b=new Button(this);b.setText(label);b.setTextSize(13);b.setTextColor(TEAL);b.setAllCaps(false);b.setMinWidth(0);b.setMinimumWidth(0);b.setMinHeight(dp(48));b.setMinimumHeight(dp(48));b.setPadding(dp(12),0,dp(12),0);b.setGravity(Gravity.CENTER);b.setSingleLine(true);b.setEllipsize(android.text.TextUtils.TruncateAt.END);b.setIncludeFontPadding(false);b.setStateListAnimator(null);b.setElevation(0);b.setTranslationZ(0);
-        b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x2221785c),background(0xffe6eee5,14),null));b.setOnClickListener(v->action.run());return b;
-    }
-    private Button primary(String label,Runnable action){Button b=button(label,action);b.setTextColor(Color.WHITE);b.setTypeface(null,Typeface.BOLD);b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33ffffff),background(TEAL,18),null));return b;}
+    private Button button(String label,Runnable action){return UiStyle.button(this,label,action,false);}
+    private Button primary(String label,Runnable action){return UiStyle.button(this,label,action,true);}
     private void equally(LinearLayout row,View v){LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(48),1);p.setMargins(dp(3),0,dp(3),0);row.addView(v,p);}
     private View iconButton(int kind,String label,Runnable action){
-        FrameLayout frame=new FrameLayout(this);IconView icon=new IconView(this,kind,TEAL);FrameLayout.LayoutParams p=new FrameLayout.LayoutParams(dp(22),dp(22),Gravity.CENTER);frame.addView(icon,p);frame.setContentDescription(label);frame.setFocusable(true);frame.setBackground(new RippleDrawable(ColorStateList.valueOf(0x2221785c),background(Color.TRANSPARENT,18),null));frame.setOnClickListener(v->action.run());frame.setLayoutParams(new LinearLayout.LayoutParams(dp(48),dp(48)));return frame;
+        return iconButton(kind,label,TEAL,action);
     }
-    private LinearLayout padded(){LinearLayout v=column();v.setPadding(dp(20),0,dp(20),0);return v;}
+    private View iconButton(int kind,String label,int tint,Runnable action){
+        FrameLayout frame=new FrameLayout(this);
+        frame.addView(new IconView(this,kind,tint),new FrameLayout.LayoutParams(dp(22),dp(22),Gravity.CENTER));
+        frame.setContentDescription(label);
+        frame.setFocusable(true);
+        frame.setBackground(UiStyle.ripple(this,Color.TRANSPARENT,14,Color.TRANSPARENT));
+        frame.setOnClickListener(v->action.run());
+        frame.setLayoutParams(new LinearLayout.LayoutParams(dp(48),dp(48)));
+        return frame;
+    }
+    private IconView iconTile(int kind){
+        IconView icon=new IconView(this,kind,TEAL);
+        surface(icon,SELECTED,13);
+        icon.setPadding(dp(9),dp(9),dp(9),dp(9));
+        return icon;
+    }
+    private LinearLayout padded(){LinearLayout v=column();v.setPadding(dp(16),0,dp(16),0);return v;}
     private ListView list(){ListView v=new ListView(this);v.setDivider(null);v.setClipToPadding(false);v.setPadding(0,dp(8),0,dp(16));v.setSelector(android.R.color.transparent);return v;}
-    private View emptyList(ListView list,String title,String message){
-        FrameLayout frame=new FrameLayout(this);frame.addView(list,new FrameLayout.LayoutParams(-1,-1));LinearLayout empty=column();empty.setGravity(Gravity.CENTER);empty.setPadding(dp(24),dp(28),dp(24),dp(28));
-        IconView icon=new IconView(this,IconView.WAVE,0xff9cb0a0);empty.addView(icon,new LinearLayout.LayoutParams(dp(52),dp(52)));gap(empty,16);TextView h=bold(title,19,INK);h.setGravity(Gravity.CENTER);empty.addView(h);gap(empty,10);TextView body=text(message,13,MUTED);body.setGravity(Gravity.CENTER);body.setLineSpacing(dp(4),1);empty.addView(body);frame.addView(empty,new FrameLayout.LayoutParams(-1,-1));list.setEmptyView(empty);return frame;
+    private View emptyList(ListView list,String title,int kind){
+        FrameLayout frame=new FrameLayout(this);
+        frame.addView(list,new FrameLayout.LayoutParams(-1,-1));
+        LinearLayout empty=column();
+        empty.setGravity(Gravity.CENTER);
+        empty.addView(iconTile(kind),new LinearLayout.LayoutParams(dp(52),dp(52)));
+        gap(empty,12);
+        TextView heading=bold(title,16,MUTED);
+        heading.setGravity(Gravity.CENTER);
+        empty.addView(heading);
+        frame.addView(empty,new FrameLayout.LayoutParams(-1,-1));
+        list.setEmptyView(empty);
+        return frame;
     }
     private void buildUi(){
         LinearLayout root=column();root.setBackgroundColor(BG);setContentView(root);
         root.setOnApplyWindowInsetsListener((v,insets)->{int top,bottom,left,right;if(Build.VERSION.SDK_INT>=30){android.graphics.Insets b=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());top=b.top;bottom=b.bottom;left=b.left;right=b.right;}else{top=insets.getSystemWindowInsetTop();bottom=insets.getSystemWindowInsetBottom();left=insets.getSystemWindowInsetLeft();right=insets.getSystemWindowInsetRight();}v.setPadding(left,top,right,bottom);return insets;});
-        LinearLayout header=line();mainHeader=header;header.setPadding(dp(20),dp(10),dp(12),dp(10));pageTitle=bold("录音库",26,INK);header.addView(pageTitle,new LinearLayout.LayoutParams(0,dp(52),1));header.addView(iconButton(IconView.MORE,"当前页面选项",this::pageMenu));root.addView(header);
-        exportBanner=text("",12,TEAL);exportBanner.setPadding(dp(20),dp(8),dp(20),dp(8));exportBanner.setBackgroundColor(0xffe7f0e4);exportBanner.setVisibility(View.GONE);root.addView(exportBanner);
+        LinearLayout header=line();
+        mainHeader=header;
+        header.setPadding(dp(16),dp(8),dp(8),dp(10));
+        pageTitle=bold("录音库",30,INK);
+        pageTitle.setGravity(Gravity.CENTER_VERTICAL);
+        pageTitle.setSingleLine(true);
+        pageTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        pageTitle.setAccessibilityHeading(true);
+        header.addView(pageTitle,new LinearLayout.LayoutParams(0,-2,1));
+        importAction=primary("＋ 导入",this::chooseFiles);
+        savePresetAction=primary("＋ 保存当前",this::saveQueuePreset);
+        header.addView(importAction);
+        header.addView(savePresetAction);
+        header.addView(iconButton(IconView.MORE,"当前页面选项",this::pageMenu));
+        root.addView(header);
+        exportBanner=text("",12,TEAL);exportBanner.setPadding(dp(16),dp(8),dp(16),dp(8));exportBanner.setBackgroundColor(SELECTED);exportBanner.setVisibility(View.GONE);root.addView(exportBanner);
         FrameLayout content=new FrameLayout(this);root.addView(content,new LinearLayout.LayoutParams(-1,0,1));
         pages[LIBRARY]=buildLibraryPage();pages[STUDIO]=buildStudioPage();pages[PLAYER]=buildPlayerPage();pages[PRESETS]=buildPresetPage();for(View v:pages)content.addView(v,new FrameLayout.LayoutParams(-1,-1));
-        miniPlayer=line();miniPlayer.setPadding(dp(20),dp(8),dp(16),dp(8));surface(miniPlayer,Color.WHITE,0);
-        IconView miniIcon=new IconView(this,IconView.WAVE,TEAL);miniPlayer.addView(miniIcon,new LinearLayout.LayoutParams(dp(24),dp(30)));LinearLayout miniInfo=column();miniInfo.setPadding(dp(14),0,dp(8),0);miniTitle=bold("未播放",13,INK);miniTitle.setSingleLine(true);miniTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);miniInfo.addView(miniTitle);miniSubtitle=text("",11,MUTED);miniInfo.addView(miniSubtitle);miniInfo.setOnClickListener(v->showPage(PLAYER));miniPlayer.addView(miniInfo,new LinearLayout.LayoutParams(0,-2,1));miniPlay=button("播放",this::togglePlay);miniPlayer.addView(miniPlay,new LinearLayout.LayoutParams(dp(64),dp(48)));root.addView(miniPlayer);
-        LinearLayout nav=line();bottomNavigation=nav;nav.setBaselineAligned(false);nav.setPadding(dp(8),dp(4),dp(8),dp(3));nav.setBackgroundColor(Color.WHITE);String[] labels={"录音库","录音室","播放","预设"};int[] icons={IconView.LIBRARY,IconView.MIC,IconView.PLAY,IconView.PRESETS};
-        for(int i=0;i<4;i++){final int target=i;LinearLayout item=column();item.setBaselineAligned(false);item.setMinimumHeight(dp(58));item.setGravity(Gravity.CENTER);navIcons[i]=new IconView(this,icons[i],MUTED);item.addView(navIcons[i],new LinearLayout.LayoutParams(dp(23),dp(23)));gap(item,3);navLabels[i]=text(labels[i],11,MUTED);navLabels[i].setGravity(Gravity.CENTER);navLabels[i].setSingleLine(true);navLabels[i].setIncludeFontPadding(false);item.addView(navLabels[i],new LinearLayout.LayoutParams(-1,-2));item.setContentDescription(labels[i]+"页面");item.setFocusable(true);item.setOnClickListener(v->showPage(target));navItems[i]=item;nav.addView(item,new LinearLayout.LayoutParams(0,-2,1));}root.addView(nav);
+        buildMiniPlayer(root);
+        buildNavigation(root);
+    }
+    private void buildMiniPlayer(LinearLayout root){
+        miniPlayer=line();
+        miniPlayer.setPadding(dp(10),dp(5),dp(6),dp(5));
+        surface(miniPlayer,Color.WHITE,18);
+        miniPlayer.addView(iconTile(IconView.WAVE),new LinearLayout.LayoutParams(dp(42),dp(42)));
+        LinearLayout info=column();
+        info.setPadding(dp(10),0,dp(4),0);
+        info.setMinimumHeight(dp(48));
+        info.setGravity(Gravity.CENTER_VERTICAL);
+        miniTitle=readoutLine(bold("未播放",14,INK));
+        miniSubtitle=text("",11,MUTED);
+        info.addView(miniTitle);
+        info.addView(miniSubtitle);
+        info.setOnClickListener(v->showPage(PLAYER));
+        miniPlayer.addView(info,new LinearLayout.LayoutParams(0,-2,1));
+        miniPlay=primary("播放",this::togglePlay);
+        miniPlayer.addView(miniPlay,new LinearLayout.LayoutParams(-2,dp(48)));
+        LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-1,-2);
+        params.setMargins(dp(12),0,dp(12),dp(8));
+        root.addView(miniPlayer,params);
+    }
+    private void buildNavigation(LinearLayout root){
+        LinearLayout nav=line();
+        bottomNavigation=nav;
+        nav.setBaselineAligned(false);
+        nav.setPadding(dp(8),dp(6),dp(8),dp(4));
+        surface(nav,Color.WHITE,0);
+        String[] labels={"录音库","录音室","播放","预设"};
+        int[] icons={IconView.LIBRARY,IconView.MIC,IconView.PLAY,IconView.PRESETS};
+        for(int i=0;i<labels.length;i++){
+            final int target=i;
+            LinearLayout item=column();
+            item.setMinimumHeight(dp(52));
+            item.setGravity(Gravity.CENTER);
+            item.setBackground(UiStyle.ripple(this,Color.TRANSPARENT,14,Color.TRANSPARENT));
+            navIcons[i]=new IconView(this,icons[i],MUTED);
+            navIcons[i].setPadding(0,dp(3),0,dp(3));
+            item.addView(navIcons[i],new LinearLayout.LayoutParams(dp(56),dp(30)));
+            gap(item,4);
+            navLabels[i]=text(labels[i],11,MUTED);
+            navLabels[i].setGravity(Gravity.CENTER);
+            navLabels[i].setSingleLine(true);
+            navLabels[i].setIncludeFontPadding(false);
+            item.addView(navLabels[i],new LinearLayout.LayoutParams(-1,-2));
+            item.setContentDescription(labels[i]+"页面");
+            item.setFocusable(true);
+            item.setOnClickListener(v->showPage(target));
+            navItems[i]=item;
+            nav.addView(item,new LinearLayout.LayoutParams(0,-2,1));
+        }
+        root.addView(nav);
     }
     private View buildLibraryPage(){
-        LinearLayout body=padded();LinearLayout heading=line();status=text("扫描中",12,MUTED);heading.addView(status,new LinearLayout.LayoutParams(0,-2,1));heading.addView(button("＋ 导入",this::chooseFiles));body.addView(heading);gap(body,10);
-        search=new EditText(this);search.setSingleLine(true);search.setTextSize(14);search.setHint("搜索录音名称");search.setPadding(dp(16),0,dp(16),0);surface(search,Color.WHITE,16);body.addView(search,new LinearLayout.LayoutParams(-1,dp(48)));
+        LinearLayout body=padded();
+        LinearLayout searchRow=line();
+        surface(searchRow,Color.WHITE,15);
+        searchRow.setPadding(dp(12),0,dp(8),0);
+        searchRow.addView(new IconView(this,IconView.SEARCH,MUTED),new LinearLayout.LayoutParams(dp(22),dp(22)));
+        search=new EditText(this);
+        search.setSingleLine(true);
+        search.setTextSize(15);
+        search.setTextColor(INK);
+        search.setHintTextColor(MUTED);
+        search.setHint("搜索录音名称");
+        search.setPadding(dp(8),0,dp(4),0);
+        search.setBackgroundColor(Color.TRANSPARENT);
+        searchRow.addView(search,new LinearLayout.LayoutParams(0,dp(50),1));
+        body.addView(searchRow);
         search.addTextChangedListener(new android.text.TextWatcher(){public void beforeTextChanged(CharSequence s,int a,int c,int f){}public void onTextChanged(CharSequence s,int a,int b,int c){renderRows();}public void afterTextChanged(android.text.Editable s){}});
-        gap(body,10);LinearLayout folderRow=line();folderSelector=button("全部文件夹 ▾",this::showFolderPicker);folderRow.addView(folderSelector,new LinearLayout.LayoutParams(0,dp(48),1));Button addFolder=button("＋ 文件夹",()->createFolder(null));LinearLayout.LayoutParams addFolderP=new LinearLayout.LayoutParams(-2,dp(48));addFolderP.leftMargin=dp(6);folderRow.addView(addFolder,addFolderP);body.addView(folderRow);gap(body,8);filters=new FlowLayout(this);for(String c:new String[]{"全部",SourceRules.APP,SourceRules.RECORDER,SourceRules.CALL,SourceRules.OTHER}){Button chip=button(c,()->{category=c;renderRows();});chip.setTextSize(12);chip.setPadding(dp(8),0,dp(8),0);chip.setTag(c);ViewGroup.MarginLayoutParams p=new ViewGroup.MarginLayoutParams(-2,-2);p.rightMargin=dp(4);p.bottomMargin=dp(4);filters.addView(chip,p);}body.addView(filters,new LinearLayout.LayoutParams(-1,-2));
-        selectionBar=line();selection=text("",12,TEAL);selectionBar.addView(selection,new LinearLayout.LayoutParams(0,-2,1));selectionBar.addView(button("选项",this::showActions));body.addView(selectionBar);
-        ListView list=list();libraryAdapter=new RecordingAdapter(false);list.setAdapter(libraryAdapter);body.addView(emptyList(list,"暂无录音",""),new LinearLayout.LayoutParams(-1,0,1));return body;
+        gap(body,8);
+        LinearLayout folderRow=line();
+        folderSelector=button("全部文件夹 ▾",this::showFolderPicker);
+        folderSelector.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+        folderSelector.setBackground(UiStyle.ripple(this,Color.WHITE,13,LINE));
+        folderRow.addView(folderSelector,new LinearLayout.LayoutParams(0,dp(48),1));
+        View addFolder=iconButton(IconView.FOLDER,"新建文件夹",()->createFolder(null));
+        addFolder.setBackground(UiStyle.ripple(this,SOFT,13,Color.TRANSPARENT));
+        LinearLayout.LayoutParams addFolderParams=new LinearLayout.LayoutParams(dp(48),dp(48));
+        addFolderParams.leftMargin=dp(6);
+        folderRow.addView(addFolder,addFolderParams);
+        body.addView(folderRow);
+        filters=new FlowLayout(this);
+        for(String source:new String[]{"全部",SourceRules.APP,SourceRules.RECORDER,SourceRules.CALL,SourceRules.OTHER}){
+            Button chip=button(source,()->{category=source;renderRows();});
+            chip.setTextSize(12);
+            chip.setPadding(dp(9),0,dp(9),0);
+            chip.setTag(source);
+            ViewGroup.MarginLayoutParams params=new ViewGroup.MarginLayoutParams(-2,-2);
+            params.rightMargin=dp(4);
+            filters.addView(chip,params);
+        }
+        body.addView(filters,new LinearLayout.LayoutParams(-1,-2));
+        status=text("扫描中",12,MUTED);
+        status.setPadding(dp(2),dp(2),0,dp(2));
+        body.addView(status);
+        selectionBar=line();
+        surface(selectionBar,SELECTED,14);
+        selectionBar.setPadding(dp(12),0,dp(4),0);
+        selection=text("",13,TEAL);
+        selectionBar.addView(selection,new LinearLayout.LayoutParams(0,-2,1));
+        selectionBar.addView(button("选项",this::showActions));
+        body.addView(selectionBar);
+        ListView list=list();
+        libraryAdapter=new RecordingAdapter(false);
+        list.setAdapter(libraryAdapter);
+        body.addView(emptyList(list,"暂无录音",IconView.LIBRARY),new LinearLayout.LayoutParams(-1,0,1));
+        return body;
     }
     private boolean landscape(){return getResources().getConfiguration().orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE;}
-    private View graph(){FrameLayout frame=new FrameLayout(this);waveformView=new WaveformView(this);spectrumView=new SpectrogramView(this);frame.addView(waveformView,new FrameLayout.LayoutParams(-1,-1));frame.addView(spectrumView,new FrameLayout.LayoutParams(-1,-1));return frame;}
+    private View graph(){FrameLayout frame=new FrameLayout(this);surface(frame,0xff102f2a,14);frame.setClipToOutline(true);waveformView=new WaveformView(this);spectrumView=new SpectrogramView(this);frame.addView(waveformView,new FrameLayout.LayoutParams(-1,-1));frame.addView(spectrumView,new FrameLayout.LayoutParams(-1,-1));return frame;}
     private LinearLayout displayModes(){LinearLayout row=line();waveModeButton=button("波形",()->setAnalysisDisplay("wave"));spectrumModeButton=button("声谱图",()->setAnalysisDisplay("spectrum"));equally(row,waveModeButton);equally(row,spectrumModeButton);return row;}
     private LinearLayout analysisCards(){
         LinearLayout panel=column();pitchCard=column();harmonicCard=column();stabilityCard=column();
@@ -168,23 +305,88 @@ public final class MainActivity extends Activity {
     }
     private View buildStudioPage(){
         if(landscape())return buildLandscapeStudio();
-        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setClipToPadding(false);LinearLayout body=padded();body.setPadding(dp(20),dp(4),dp(20),dp(24));scroll.addView(body);
-        LinearLayout hero=column();hero.setPadding(dp(16),dp(12),dp(16),dp(14));surface(hero,FOREST,26);LinearLayout phaseRow=line();studioPhase=text("准备就绪",12,MINT);phaseRow.addView(studioPhase,new LinearLayout.LayoutParams(0,-2,1));phaseRow.addView(button("横屏",this::enterLandscape));hero.addView(phaseRow);
-        studioTimer=bold("00:00",34,Color.WHITE);studioTimer.setGravity(Gravity.CENTER);hero.addView(studioTimer,new LinearLayout.LayoutParams(-1,-2));studioName=text("未录音",12,0xffa7c5b6);studioName.setGravity(Gravity.CENTER);hero.addView(studioName);pitchReadout=readoutLine(bold("— Hz",18,MINT));pitchReadout.setGravity(Gravity.CENTER);hero.addView(pitchReadout,new LinearLayout.LayoutParams(-1,-2));gap(hero,8);
-        hero.addView(graph(),new LinearLayout.LayoutParams(-1,dp(156)));gap(hero,6);hero.addView(displayModes());body.addView(hero);
-        gap(body,10);LinearLayout formatRow=line();formatRow.addView(text("录音格式",13,INK),new LinearLayout.LayoutParams(0,-2,1));formatButton=button(CaptureFormat.M4A.label,this::chooseCaptureFormat);formatRow.addView(formatButton);body.addView(formatRow);gap(body,8);
-        LinearLayout stats=line();studioCount=bold("0 段已保存",14,INK);studioTotal=text("累计 00:00",13,MUTED);stats.addView(studioCount,new LinearLayout.LayoutParams(0,-2,1));stats.addView(studioTotal);body.addView(stats);
-        captureSummary=text("",12,TEAL);body.addView(captureSummary);captureDetail=text("",12,MUTED);body.addView(captureDetail);gap(body,12);
-        LinearLayout captureActions=line();captureToggle=primary("开始长录音",this::toggleCapture);captureActions.addView(captureToggle,new LinearLayout.LayoutParams(0,dp(56),3));trialToggle=button("开始试音",this::toggleTrial);LinearLayout.LayoutParams trialAction=new LinearLayout.LayoutParams(0,dp(56),2);trialAction.leftMargin=dp(8);captureActions.addView(trialToggle,trialAction);body.addView(captureActions);gap(body,8);captureFinish=button("结束并保存整组队列",this::confirmFinish);body.addView(captureFinish,new LinearLayout.LayoutParams(-1,dp(48)));gap(body,10);
+        ScrollView scroll=new ScrollView(this);
+        scroll.setFillViewport(true);
+        LinearLayout body=padded();
+        body.setPadding(dp(16),0,dp(16),dp(24));
+        scroll.addView(body);
+        LinearLayout hero=column();
+        hero.setPadding(dp(12),dp(8),dp(12),dp(10));
+        hero.setBackground(UiStyle.darkCard(this));
+        LinearLayout phaseRow=line();
+        studioPhase=text("准备就绪",13,MINT);
+        studioPhase.setPadding(dp(6),0,dp(4),0);
+        phaseRow.addView(studioPhase,new LinearLayout.LayoutParams(0,-2,1));
+        phaseRow.addView(button("横屏",this::enterLandscape));
+        hero.addView(phaseRow);
+        studioTimer=readoutLine(bold("00:00",42,Color.WHITE));
+        studioTimer.setGravity(Gravity.CENTER);
+        hero.addView(studioTimer,new LinearLayout.LayoutParams(-1,-2));
+        studioName=readoutLine(text("",12,0xffc6ded3));
+        studioName.setGravity(Gravity.CENTER);
+        hero.addView(studioName);
+        pitchReadout=readoutLine(bold("— Hz",15,MINT));
+        pitchReadout.setGravity(Gravity.CENTER);
+        hero.addView(pitchReadout,new LinearLayout.LayoutParams(-1,-2));
+        gap(hero,8);
+        hero.addView(graph(),new LinearLayout.LayoutParams(-1,dp(148)));
+        gap(hero,6);
+        hero.addView(displayModes());
+        body.addView(hero);
+
+        gap(body,12);
+        LinearLayout captureActions=line();
+        captureToggle=primary("开始长录音",this::toggleCapture);
+        captureActions.addView(captureToggle,new LinearLayout.LayoutParams(0,dp(56),3));
+        trialToggle=button("开始试音",this::toggleTrial);
+        LinearLayout.LayoutParams trialAction=new LinearLayout.LayoutParams(0,dp(56),2);
+        trialAction.leftMargin=dp(8);
+        captureActions.addView(trialToggle,trialAction);
+        body.addView(captureActions);
+        gap(body,6);
+        captureFinish=button("结束并保存整组队列",this::confirmFinish);
+        body.addView(captureFinish,new LinearLayout.LayoutParams(-1,dp(48)));
+        gap(body,12);
+
+        LinearLayout formatRow=line();
+        surface(formatRow,Color.WHITE,16);
+        formatRow.setPadding(dp(12),dp(4),dp(4),dp(4));
+        formatRow.addView(bold("录音格式",13,INK),new LinearLayout.LayoutParams(0,-2,1));
+        formatButton=button(CaptureFormat.M4A.label,this::chooseCaptureFormat);
+        formatRow.addView(formatButton);
+        body.addView(formatRow);
+        gap(body,8);
+        LinearLayout stats=line();
+        studioCount=bold("0 段已保存",14,INK);
+        studioTotal=text("累计 00:00",13,MUTED);
+        stats.addView(studioCount,new LinearLayout.LayoutParams(0,-2,1));
+        stats.addView(studioTotal);
+        body.addView(stats);
+        captureSummary=text("",12,TEAL);
+        body.addView(captureSummary);
+        captureDetail=text("",12,MUTED);
+        body.addView(captureDetail);
+        gap(body,10);
         LinearLayout tools=line();equally(tools,button("分析设置",this::showAnalysisSettings));equally(tools,button("钢琴",this::showPiano));body.addView(tools);analysisPanel=analysisCards();body.addView(analysisPanel);gap(body,18);
         LinearLayout section=line();section.addView(bold("本次录音片段",17,INK),new LinearLayout.LayoutParams(0,-2,1));section.addView(iconButton(IconView.SHARE,"发送本次已保存片段",()->transferSession(true)));section.addView(iconButton(IconView.EXPORT,"保存本次已保存片段到手机",()->transferSession(false)));body.addView(section);studioClips=column();body.addView(studioClips);return scroll;
     }
     private View buildLandscapeStudio(){
         LinearLayout body=column();body.setPadding(dp(8),dp(4),dp(8),dp(4));body.setBackgroundColor(FOREST);
-        LinearLayout top=line();studioPhase=text("准备就绪",11,MINT);top.addView(studioPhase,new LinearLayout.LayoutParams(0,dp(40),1));pitchReadout=readoutLine(bold("— Hz",18,Color.WHITE));pitchReadout.setGravity(Gravity.CENTER);top.addView(pitchReadout,new LinearLayout.LayoutParams(0,dp(40),2));studioTimer=bold("00:00",18,Color.WHITE);studioTimer.setPadding(dp(8),0,dp(8),0);top.addView(studioTimer);top.addView(button("竖屏",()->setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT)));body.addView(top);
+        LinearLayout top=line();studioPhase=text("准备就绪",11,MINT);studioPhase.setGravity(Gravity.CENTER_VERTICAL);top.addView(studioPhase,new LinearLayout.LayoutParams(0,dp(40),1));pitchReadout=readoutLine(bold("— Hz",18,Color.WHITE));pitchReadout.setGravity(Gravity.CENTER);top.addView(pitchReadout,new LinearLayout.LayoutParams(0,dp(40),2));studioTimer=bold("00:00",18,Color.WHITE);studioTimer.setPadding(dp(8),0,dp(8),0);top.addView(studioTimer);top.addView(button("竖屏",()->setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT)));body.addView(top);
         body.addView(graph(),new LinearLayout.LayoutParams(-1,0,1));
-        LinearLayout modes=line();waveModeButton=button("波形",()->setAnalysisDisplay("wave"));spectrumModeButton=button("声谱图",()->setAnalysisDisplay("spectrum"));for(Button b:new Button[]{waveModeButton,spectrumModeButton}){LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(dp(86),dp(48));p.rightMargin=dp(5);modes.addView(b,p);}modes.addView(button("分析",this::showAnalysisSettings));modes.addView(button("数据",this::showAnalysisPanel));modes.addView(button("钢琴",this::showPiano));modes.addView(button("文件",()->showPage(LIBRARY)));body.addView(modes);
-        LinearLayout controls=line();captureToggle=primary("录音",this::toggleCapture);captureFinish=button("结束",this::confirmFinish);formatButton=button(CaptureFormat.M4A.label,this::chooseCaptureFormat);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(dp(120),dp(48));p.rightMargin=dp(6);controls.addView(captureToggle,p);controls.addView(captureFinish,new LinearLayout.LayoutParams(dp(80),dp(48)));LinearLayout.LayoutParams f=new LinearLayout.LayoutParams(dp(110),dp(48));f.leftMargin=dp(6);controls.addView(formatButton,f);trialToggle=button("试音",this::toggleTrial);LinearLayout.LayoutParams trialP=new LinearLayout.LayoutParams(dp(106),dp(48));trialP.leftMargin=dp(6);controls.addView(trialToggle,trialP);studioCount=text("0 段已保存",12,MINT);studioCount.setPadding(dp(12),0,0,0);controls.addView(studioCount,new LinearLayout.LayoutParams(0,dp(48),1));body.addView(controls);
+        gap(body,5);
+        LinearLayout modes=line();
+        waveModeButton=button("波形",()->setAnalysisDisplay("wave"));
+        spectrumModeButton=button("声谱图",()->setAnalysisDisplay("spectrum"));
+        for(Button b:new Button[]{waveModeButton,spectrumModeButton,button("分析",this::showAnalysisSettings),
+                button("数据",this::showAnalysisPanel),button("钢琴",this::showPiano),button("文件",()->showPage(LIBRARY))}){
+            LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-2,dp(48));
+            params.rightMargin=dp(6);
+            modes.addView(b,params);
+        }
+        body.addView(modes);
+        gap(body,6);
+        LinearLayout controls=line();captureToggle=primary("录音",this::toggleCapture);captureFinish=button("结束",this::confirmFinish);formatButton=button(CaptureFormat.M4A.label,this::chooseCaptureFormat);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(dp(120),dp(48));p.rightMargin=dp(6);controls.addView(captureToggle,p);controls.addView(captureFinish,new LinearLayout.LayoutParams(dp(80),dp(48)));LinearLayout.LayoutParams f=new LinearLayout.LayoutParams(dp(110),dp(48));f.leftMargin=dp(6);controls.addView(formatButton,f);trialToggle=button("试音",this::toggleTrial);LinearLayout.LayoutParams trialP=new LinearLayout.LayoutParams(dp(106),dp(48));trialP.leftMargin=dp(6);controls.addView(trialToggle,trialP);studioCount=text("0 段已保存",12,MINT);studioCount.setPadding(dp(12),0,0,0);studioCount.setGravity(Gravity.CENTER_VERTICAL);controls.addView(studioCount,new LinearLayout.LayoutParams(0,dp(48),1));body.addView(controls);
         studioName=text("",12,MINT);studioTotal=text("",12,MINT);captureSummary=text("",12,MINT);captureDetail=text("",12,MINT);studioClips=column();analysisPanel=analysisCards();return body;
     }
     private void enterLandscape(){showPage(STUDIO);setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);}
@@ -216,17 +418,35 @@ public final class MainActivity extends Activity {
     private String metric(double value,String unit){return Double.isFinite(value)?String.format(Locale.ROOT,"%.1f %s",value,unit):"—";}
     private View buildPlayerPage(){
         LinearLayout body=padded();ListView list=list();LinearLayout header=column();
-        LinearLayout hero=column();hero.setPadding(dp(22),dp(22),dp(22),dp(20));surface(hero,Color.WHITE,26);
-        LinearLayout caption=line();caption.addView(text("正在播放",11,TEAL),new LinearLayout.LayoutParams(0,-2,1));repeat=button("顺序播放",this::choosePlaybackMode);caption.addView(repeat);hero.addView(caption);gap(hero,16);
-        now=bold("未播放",23,INK);now.setMaxLines(3);hero.addView(now);gap(hero,18);seek=new SeekBar(this);seek.setMax(1000);seek.setProgressTintList(ColorStateList.valueOf(TEAL));hero.addView(seek,new LinearLayout.LayoutParams(-1,dp(36)));
+        LinearLayout hero=column();hero.setPadding(dp(14),dp(12),dp(14),dp(14));hero.setBackground(UiStyle.darkCard(this));
+        LinearLayout caption=line();caption.addView(iconTile(IconView.WAVE),new LinearLayout.LayoutParams(dp(42),dp(42)));
+        caption.addView(new View(this),new LinearLayout.LayoutParams(0,1,1));
+        repeat=button("顺序播放",this::choosePlaybackMode);caption.addView(repeat);hero.addView(caption);gap(hero,12);
+        now=bold("未播放",24,Color.WHITE);now.setMaxLines(2);now.setEllipsize(android.text.TextUtils.TruncateAt.END);hero.addView(now);gap(hero,10);
+        seek=new SeekBar(this);seek.setMax(1000);seek.setContentDescription("播放进度");seek.setProgressTintList(ColorStateList.valueOf(MINT));seek.setThumbTintList(ColorStateList.valueOf(MINT));seek.setProgressBackgroundTintList(ColorStateList.valueOf(0xff71968a));hero.addView(seek,new LinearLayout.LayoutParams(-1,dp(48)));
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onStartTrackingTouch(SeekBar b){dragging=true;}public void onStopTrackingTouch(SeekBar b){if(player!=null&&player.getDuration()>0)player.seekTo(player.getDuration()*b.getProgress()/1000);dragging=false;}public void onProgressChanged(SeekBar b,int p,boolean from){}});
-        clock=text("00:00 / 00:00",12,MUTED);hero.addView(clock);gap(hero,14);LinearLayout controls=line();controls.setGravity(Gravity.CENTER);controls.addView(iconButton(IconView.PREVIOUS,"上一首",()->{if(player!=null)player.seekToPreviousMediaItem();}));play=primary("播放",this::togglePlay);LinearLayout.LayoutParams playP=new LinearLayout.LayoutParams(dp(120),dp(56));playP.setMargins(dp(20),0,dp(20),0);controls.addView(play,playP);controls.addView(iconButton(IconView.NEXT,"下一首",()->{if(player!=null)player.seekToNextMediaItem();}));hero.addView(controls);header.addView(hero);gap(header,16);
+        clock=text("00:00 / 00:00",12,0xffd0e5db);hero.addView(clock);gap(hero,10);
+        LinearLayout controls=line();
+        controls.setGravity(Gravity.CENTER);
+        controls.addView(iconButton(IconView.PREVIOUS,"上一首",MINT,()->{if(player!=null)player.seekToPreviousMediaItem();}));
+        play=button("播放",this::togglePlay);
+        play.setBackground(UiStyle.ripple(this,MINT,18,Color.TRANSPARENT));
+        play.setTextColor(FOREST);
+        LinearLayout.LayoutParams playP=new LinearLayout.LayoutParams(dp(112),dp(54));
+        playP.setMargins(dp(12),0,dp(12),0);
+        controls.addView(play,playP);
+        controls.addView(iconButton(IconView.NEXT,"下一首",MINT,()->{if(player!=null)player.seekToNextMediaItem();}));
+        hero.addView(controls);header.addView(hero);gap(header,12);
         LinearLayout section=line();section.addView(bold("播放队列",17,INK),new LinearLayout.LayoutParams(0,-2,1));section.addView(button("管理队列",this::showActions));header.addView(section);gap(header,8);
         list.addHeaderView(header,null,false);queueAdapter=new RecordingAdapter(true);list.setAdapter(queueAdapter);body.addView(list,new LinearLayout.LayoutParams(-1,-1));return body;
     }
     private View buildPresetPage(){
-        LinearLayout body=padded();LinearLayout intro=line();TextView note=text("",12,MUTED);intro.addView(note,new LinearLayout.LayoutParams(0,-2,1));intro.addView(button("＋ 保存当前",this::saveQueuePreset));body.addView(intro);gap(body,12);
-        ListView list=list();presetAdapter=new PresetAdapter();list.setAdapter(presetAdapter);body.addView(emptyList(list,"暂无预设",""),new LinearLayout.LayoutParams(-1,0,1));return body;
+        LinearLayout body=padded();
+        ListView list=list();
+        presetAdapter=new PresetAdapter();
+        list.setAdapter(presetAdapter);
+        body.addView(emptyList(list,"暂无预设",IconView.PRESETS),new LinearLayout.LayoutParams(-1,0,1));
+        return body;
     }
     private void showPage(int target){if(target!=STUDIO&&trial!=null)trial.stop();page=Math.max(LIBRARY,Math.min(PRESETS,target));queueView=page==PLAYER;if(page!=LIBRARY){search.clearFocus();android.view.inputmethod.InputMethodManager keyboard=(android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);if(keyboard!=null)keyboard.hideSoftInputFromWindow(search.getWindowToken(),0);}configureAnalysis();handler.removeCallbacks(analysisTicker);if(foreground&&page==STUDIO)handler.post(analysisTicker);render();if(page==STUDIO)updateCapture();}
     private void pageMenu(){
@@ -277,6 +497,7 @@ public final class MainActivity extends Activity {
         boolean playing=player.isPlaying();String action=playing?"暂停":"播放";
         setTextIfChanged(now,title);setTextIfChanged(miniTitle,title);setTextIfChanged(play,action);setTextIfChanged(miniPlay,action);
         setTextIfChanged(miniSubtitle,item==null?"":playing?"播放中":"已暂停");
+        updateMiniPlayerVisibility();
         setTextIfChanged(repeat,player.getRepeatMode()==Player.REPEAT_MODE_ONE?"单曲循环":player.getShuffleModeEnabled()?"乱序播放":"顺序播放");
         long duration=Math.max(0,player.getDuration()),position=Math.max(0,player.getCurrentPosition());setTextIfChanged(clock,time(position)+" / "+time(duration));
         seek.setEnabled(duration>0);if(!dragging)seek.setProgress(duration>0?(int)(position*1000/duration):0);
@@ -288,14 +509,38 @@ public final class MainActivity extends Activity {
     private void render(){
         if(pageTitle==null)return;queueView=page==PLAYER;boolean expanded=landscape()&&page==STUDIO;mainHeader.setVisibility(expanded?View.GONE:View.VISIBLE);bottomNavigation.setVisibility(expanded?View.GONE:View.VISIBLE);
         String[] names={"录音库","录音室","播放","预设队列"};pageTitle.setText(names[page]);
-        for(int i=0;i<pages.length;i++){pages[i].setVisibility(i==page?View.VISIBLE:View.GONE);navIcons[i].setColor(i==page?TEAL:MUTED);navLabels[i].setTextColor(i==page?TEAL:MUTED);navLabels[i].setTypeface(null,i==page?Typeface.BOLD:Typeface.NORMAL);surface(navItems[i],i==page?0xffe8f1e6:Color.TRANSPARENT,18);navItems[i].setSelected(i==page);}
-        miniPlayer.setVisibility(page==LIBRARY||page==PRESETS?View.VISIBLE:View.GONE);savedPresets=library.presets();presetAdapter.notifyDataSetChanged();renderRows();
+        importAction.setVisibility(page==LIBRARY?View.VISIBLE:View.GONE);
+        savePresetAction.setVisibility(page==PRESETS?View.VISIBLE:View.GONE);
+        for(int i=0;i<pages.length;i++){
+            boolean active=i==page;
+            pages[i].setVisibility(active?View.VISIBLE:View.GONE);
+            navIcons[i].setColor(active?TEAL:MUTED);
+            if(navItems[i].isSelected()!=active){
+                navLabels[i].setTextColor(active?TEAL:MUTED);
+                navLabels[i].setTypeface(null,active?Typeface.BOLD:Typeface.NORMAL);
+                surface(navIcons[i],active?SELECTED:Color.TRANSPARENT,15);
+                navItems[i].setSelected(active);
+            }
+        }
+        updateMiniPlayerVisibility();savedPresets=library.presets();presetAdapter.notifyDataSetChanged();renderRows();
+    }
+    private void updateMiniPlayerVisibility(){
+        boolean visible=(page==LIBRARY||page==PRESETS)&&player!=null&&player.getCurrentMediaItem()!=null;
+        miniPlayer.setVisibility(visible?View.VISIBLE:View.GONE);
     }
     private void updateSelection(){selection.setText("已选 "+selected.size()+" 段 · 按勾选顺序");selectionBar.setVisibility(selected.isEmpty()?View.GONE:View.VISIBLE);}
     private void renderRows(){
         if(libraryAdapter==null)return;String q=search.getText().toString().trim().toLowerCase(Locale.ROOT);visibleCatalog=new ArrayList<>();
         for(Recording r:catalog)if((category.equals("全部")||r.source.equals(category))&&folders.matches(r.uri,folderId)&&r.name.toLowerCase(Locale.ROOT).contains(q))visibleCatalog.add(r);
-        for(int i=0;i<filters.getChildCount();i++){Button b=(Button)filters.getChildAt(i);boolean active=category.equals(b.getTag());b.setTextColor(active?Color.WHITE:TEAL);b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x2221785c),background(active?TEAL:0xffe8eee6,14),null));b.setSelected(active);}
+        for(int i=0;i<filters.getChildCount();i++){
+            Button chip=(Button)filters.getChildAt(i);
+            boolean active=category.equals(chip.getTag());
+            if(chip.isSelected()==active&&chip.getBackground() instanceof InsetDrawable)continue;
+            chip.setSelected(active);
+            chip.setTextColor(active?Color.WHITE:INK);
+            chip.setBackground(new InsetDrawable(UiStyle.ripple(this,active?TEAL:Color.WHITE,18,active?Color.TRANSPARENT:LINE),0,dp(6),0,dp(6)));
+            chip.setPadding(dp(9),0,dp(9),0);
+        }
         folderSelector.setText(folderName(folderId)+" ▾");if(!scanning)status.setText(visibleCatalog.size()+" 段");updateSelection();libraryAdapter.notifyDataSetChanged();queueAdapter.notifyDataSetChanged();
     }
     private final class RecordingAdapter extends BaseAdapter {
@@ -310,12 +555,48 @@ public final class MainActivity extends Activity {
         }
     }
     private View recordingRow(Recording r,int index,boolean inQueue,boolean studio){
-        LinearLayout wrapper=column();wrapper.setPadding(0,0,0,dp(9));LinearLayout card=line();card.setPadding(dp(6),dp(10),dp(4),dp(10));surface(card,Color.WHITE,18);wrapper.addView(card,new LinearLayout.LayoutParams(-1,-2));
-        if(!inQueue&&!studio){CheckBox check=new CheckBox(this);check.setButtonTintList(ColorStateList.valueOf(TEAL));check.setChecked(selected.contains(r.uri));check.setContentDescription("选择 "+r.name);check.setOnCheckedChangeListener((b,checked)->{if(checked)selected.add(r.uri);else selected.remove(r.uri);updateSelection();});card.addView(check,new LinearLayout.LayoutParams(dp(42),dp(48)));}
-        else{TextView order=bold(String.format(Locale.ROOT,"%02d",index+1),14,TEAL);order.setGravity(Gravity.CENTER);card.addView(order,new LinearLayout.LayoutParams(dp(42),dp(48)));}
-        LinearLayout info=column();info.setPadding(dp(3),dp(3),dp(4),dp(3));TextView title=bold(r.name,14,INK);title.setMaxLines(2);info.addView(title);gap(info,6);
+        LinearLayout wrapper=column();
+        wrapper.setPadding(0,0,0,dp(8));
+        LinearLayout card=line();
+        card.setPadding(dp(6),dp(7),dp(1),dp(7));
         boolean current=inQueue&&player!=null&&player.getCurrentMediaItemIndex()==index;
-        TextView meta=text((current?"正在播放 · ":"")+r.source+"  ·  "+(r.duration>0?time(r.duration):"时长待读取"),11,current?TEAL:MUTED);info.addView(meta);card.addView(info,new LinearLayout.LayoutParams(0,-2,1));
+        boolean checked=!inQueue&&!studio&&selected.contains(r.uri);
+        surface(card,current||checked?SELECTED:Color.WHITE,16);
+        wrapper.addView(card,new LinearLayout.LayoutParams(-1,-2));
+        if(!inQueue&&!studio){
+            CheckBox check=new CheckBox(this);
+            check.setButtonTintList(ColorStateList.valueOf(TEAL));
+            check.setChecked(checked);
+            check.setContentDescription("选择 "+r.name);
+            check.setOnCheckedChangeListener((button,isChecked)->{
+                if(isChecked)selected.add(r.uri);
+                else selected.remove(r.uri);
+                surface(card,isChecked?SELECTED:Color.WHITE,16);
+                updateSelection();
+            });
+            card.addView(check,new LinearLayout.LayoutParams(dp(44),dp(48)));
+        }else{
+            TextView order=bold(String.format(Locale.ROOT,"%02d",index+1),14,TEAL);
+            order.setGravity(Gravity.CENTER);
+            card.addView(order,new LinearLayout.LayoutParams(dp(42),dp(48)));
+        }
+        LinearLayout info=column();
+        info.setPadding(dp(4),dp(3),dp(4),dp(3));
+        TextView title=bold(r.name,15,INK);
+        title.setMaxLines(2);
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        info.addView(title);
+        gap(info,3);
+        LinearLayout details=line();
+        TextView source=readoutLine(text((current?"当前曲目 · ":"")+r.source,12,current?TEAL:MUTED));
+        details.addView(source,new LinearLayout.LayoutParams(0,-2,1));
+        if(r.duration>0){
+            TextView duration=text(time(r.duration),12,MUTED);
+            duration.setPadding(dp(5),0,0,0);
+            details.addView(duration);
+        }
+        info.addView(details);
+        card.addView(info,new LinearLayout.LayoutParams(0,-2,1));
         info.setOnClickListener(v->{if(inQueue){if(player!=null&&canPlay()){player.seekTo(index,0);player.prepare();player.play();}}else recordingActions(r);});
         info.setOnLongClickListener(v->{renameDialog(r);return true;});card.addView(iconButton(IconView.MORE,r.name+"的更多操作",()->{if(inQueue)queueItemActions(r,index);else recordingActions(r);}));return wrapper;
     }
@@ -328,8 +609,8 @@ public final class MainActivity extends Activity {
 
     private final class PresetAdapter extends BaseAdapter {
         public int getCount(){return savedPresets.size();}public Preset getItem(int i){return savedPresets.get(i);}public long getItemId(int i){return i;}
-        public View getView(int i,View old,ViewGroup parent){Preset p=getItem(i);LinearLayout wrapper=column();wrapper.setPadding(0,0,0,dp(12));LinearLayout card=line();card.setPadding(dp(16),dp(18),dp(6),dp(18));surface(card,Color.WHITE,22);
-            IconView icon=new IconView(MainActivity.this,IconView.PRESETS,TEAL);card.addView(icon,new LinearLayout.LayoutParams(dp(30),dp(34)));LinearLayout info=column();info.setPadding(dp(16),0,dp(8),0);TextView title=bold(p.title,15,INK);title.setMaxLines(2);info.addView(title);gap(info,7);info.addView(text(p.rows.size()+" 段  ·  "+new java.text.SimpleDateFormat("MM月dd日 HH:mm",Locale.CHINA).format(new Date(p.created)),11,MUTED));card.addView(info,new LinearLayout.LayoutParams(0,-2,1));info.setOnClickListener(v->presetActions(p));card.addView(iconButton(IconView.MORE,p.title+"的操作",()->presetActions(p)));wrapper.addView(card);return wrapper;}
+        public View getView(int i,View old,ViewGroup parent){Preset p=getItem(i);LinearLayout wrapper=column();wrapper.setPadding(0,0,0,dp(8));LinearLayout card=line();card.setPadding(dp(12),dp(10),dp(2),dp(10));surface(card,Color.WHITE,16);
+            card.addView(iconTile(IconView.PRESETS),new LinearLayout.LayoutParams(dp(42),dp(42)));LinearLayout info=column();info.setPadding(dp(10),0,dp(4),0);TextView title=bold(p.title,15,INK);title.setMaxLines(2);title.setEllipsize(android.text.TextUtils.TruncateAt.END);info.addView(title);gap(info,4);info.addView(text(p.rows.size()+" 段  ·  "+new java.text.SimpleDateFormat("MM月dd日 HH:mm",Locale.CHINA).format(new Date(p.created)),12,MUTED));card.addView(info,new LinearLayout.LayoutParams(0,-2,1));info.setOnClickListener(v->presetActions(p));card.addView(iconButton(IconView.MORE,p.title+"的操作",()->presetActions(p)));wrapper.addView(card);return wrapper;}
     }
 
 
@@ -556,12 +837,12 @@ public final class MainActivity extends Activity {
         boolean showTrial=trial.hasSession()&&!active,trialRunning=trial.running();
         boolean savedClips=s!=null&&!s.rows.isEmpty();
         String phase=recording?"● 正在录音":active?"Ⅱ 已暂停":savedClips?"本次已结束":"准备就绪";
-        String name=recording?s.active.name:active?"累计有效录音时长":savedClips?"本次录音累计时长":"未录音";
+        String name=recording?s.active.name:active?"累计有效录音时长":savedClips?"本次录音累计时长":"";
         String summary=showTrial?trial.message():s==null||active?"":s.message;
         setTextIfChanged(studioPhase,showTrial?(trialRunning?"● 试音中 · 不保存":"试音已停止"):phase);
         studioPhase.setTextColor(recording?0xffd3f3bb:MINT);
         setTextIfChanged(studioTimer,time(showTrial?trial.duration():recording?current:s==null?0:s.total));
-        setTextIfChanged(studioName,showTrial?"不保存音频":name);
+        setTextIfChanged(studioName,showTrial?"":name);
         setTextIfChanged(navLabels[STUDIO],recording?"录音中":"录音室");navIcons[STUDIO].setColor(recording?0xffbc5947:page==STUDIO?TEAL:MUTED);
         setTextIfChanged(studioCount,(s==null?0:s.rows.size())+" 段已保存");setTextIfChanged(studioTotal,"累计 "+time((s==null?0:s.total)+current));
         setTextIfChanged(captureSummary,summary);captureSummary.setVisibility(summary.isEmpty()?View.GONE:View.VISIBLE);
@@ -570,7 +851,7 @@ public final class MainActivity extends Activity {
         formatButton.setEnabled(!active&&(!showTrial||!trialRunning));
         setTextIfChanged(formatButton,(active?s.format:CaptureFormat.from(getSharedPreferences("capture_settings",0).getString("format","M4A"))).label);
         setTextIfChanged(captureToggle,landscape()?(recording?"暂停":active?"继续":"录音"):(recording?"Ⅱ  暂停并保存片段":active?"●  继续录制下一段":"●  开始长录音"));
-        captureFinish.setEnabled(active);captureFinish.setAlpha(active?1f:.45f);
+        captureFinish.setEnabled(active);
         setTextIfChanged(trialToggle,trialRunning?"停止试音":landscape()?"试音":"开始试音");trialToggle.setEnabled(!active&&!CaptureService.running);captureToggle.setEnabled(!trialRunning);
         if(page==STUDIO)waveformView.setSamples(trial.hasSession()?trial.waveform():CaptureService.waveformSamples(),trial.hasSession()?trial.running():recording);
         String fingerprint=s==null?"":s.id+":"+s.rows.size()+":"+s.state;

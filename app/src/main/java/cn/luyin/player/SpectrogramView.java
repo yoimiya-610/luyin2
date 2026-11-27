@@ -60,13 +60,13 @@ public final class SpectrogramView extends View {
     }
     private static int color(float db){float t=Math.max(0,Math.min(1,(db+90)/90f));float p=t*(COLORS.length-1);int i=Math.min(COLORS.length-2,(int)p);float a=p-i;int c=COLORS[i],d=COLORS[i+1];return Color.rgb((int)(Color.red(c)*(1-a)+Color.red(d)*a),(int)(Color.green(c)*(1-a)+Color.green(d)*a),(int)(Color.blue(c)*(1-a)+Color.blue(d)*a));}
     @Override protected void onDraw(Canvas canvas){
-        super.onDraw(canvas);float dp=getResources().getDisplayMetrics().density;float left=34*dp,top=4*dp,right=getWidth()-5*dp,bottom=getHeight()-24*dp;if(right<=left||bottom<=top)return;
+        super.onDraw(canvas);float dp=getResources().getDisplayMetrics().density;float left=36*dp,top=9*dp,right=getWidth()-6*dp,bottom=getHeight()-24*dp;if(right<=left||bottom<=top)return;
         if(bitmapDirty){rebuild();bitmapDirty=false;}
         bounds.set(left,top,right,bottom);paint.setFilterBitmap(false);canvas.drawBitmap(bitmap,null,bounds,paint);
         java.util.List<SoundFrame> frames=frames();SoundFrame latest=frames.isEmpty()?null:frames.get(frames.size()-1);
         double maxHz=topHz(latest),start=start(latest),end=end(latest),span=end-start;
         paint.setTextSize(9*dp);paint.setStrokeWidth(dp);paint.setColor(0xffa8c9ba);
-        for(int i=0;i<=3;i++){float y=bottom-(bottom-top)*i/3;canvas.drawText(i==0?"0":String.format(java.util.Locale.ROOT,"%.1fk",maxHz*i/3000),0,y+3*dp,paint);paint.setColor(0x228cbaac);canvas.drawLine(left,y,right,y,paint);paint.setColor(0xffa8c9ba);}
+        for(int i=0;i<=3;i++){float y=bottom-(bottom-top)*i/3;canvas.drawText(i==0?"0":String.format(java.util.Locale.ROOT,"%.1fk",maxHz*i/3000),5*dp,y+3*dp,paint);paint.setColor(0x228cbaac);canvas.drawLine(left,y,right,y,paint);paint.setColor(0xffa8c9ba);}
         canvas.drawText(window==null?"-12s":AnalysisWindow.time(start),left,getHeight()-5*dp,paint);paint.setTextAlign(Paint.Align.RIGHT);canvas.drawText(window==null?"0s":AnalysisWindow.time(end),right,getHeight()-5*dp,paint);paint.setTextAlign(Paint.Align.CENTER);canvas.drawText("-90 至 0 dBFS",(left+right)/2,getHeight()-5*dp,paint);paint.setTextAlign(Paint.Align.LEFT);
         if(pitch&&latest!=null&&span>0){trace.reset();boolean connected=false;long segment=-1;double previous=-100;for(SoundFrame f:frames){if(f.pitchHz<=0||f.pitchHz>maxHz){connected=false;continue;}float x=(float)(left+(f.seconds-start)/span*(right-left)),y=(float)(bottom-f.pitchHz/maxHz*(bottom-top));if(x<left||x>right){connected=false;continue;}if(!connected||segment!=f.segment||f.seconds-previous>.25)trace.moveTo(x,y);else trace.lineTo(x,y);connected=true;segment=f.segment;previous=f.seconds;}paint.setColor(0xffffffff);paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(1.5f*dp);canvas.drawPath(trace,paint);paint.setStyle(Paint.Style.FILL);}
         if(window!=null&&span>0){
