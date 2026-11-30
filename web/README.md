@@ -4,6 +4,8 @@
 
 ## 打开网页
 
+直接访问 [GitHub Pages 上的录音随听](https://yoimiya-610.github.io/luyin2/)。第一次可以点「载入试听示例」，用两段合成音频试试连续播放和离线分析。
+
 如需从仓库在电脑上运行，用 Node.js 在项目根目录启动本地预览。
 
 ```powershell

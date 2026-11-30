@@ -173,7 +173,7 @@ h2 { font-size: 1.1rem; }
 }
 .empty h2 { color: var(--ink); }
 .empty .mark { width: 3.25rem; height: 3.25rem; background: var(--soft); }
-.empty button { margin-top: .2rem; }
+.empty-actions { justify-content: center; margin-top: .2rem; }
 #player-dock { position: sticky; top: 1rem; }
 .playback, .instrument {
   background: linear-gradient(145deg, #225446, var(--pine-deep) 95%);

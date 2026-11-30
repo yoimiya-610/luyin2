@@ -1,5 +1,6 @@
 import { openLibrary, read, write, dateStamp, formatTime } from "./storage.js";
 import { grid, drawWave, drawSpectrum, drawOffline, measure, pitchLabel } from "./graphs.js";
+import { demoClips } from "./demo.js";
 
 const $ = id => document.getElementById(id);
 const all = selector => [...document.querySelectorAll(selector)];
@@ -118,13 +119,17 @@ async function menu(title, entries) {
   if (selectedAction) await selectedAction();
 }
 
-function empty(label, button) {
+function empty(label, ...buttons) {
   const panel = node("div", null, "empty");
   const mark = node("span", null, "mark");
   mark.setAttribute("aria-hidden", "true");
   for (let i = 0; i < 5; i++) mark.append(node("i"));
   panel.append(mark, node("h2", label));
-  if (button) panel.append(button);
+  if (buttons.length) {
+    const controls = node("div", null, "actions empty-actions");
+    controls.append(...buttons);
+    panel.append(controls);
+  }
   return panel;
 }
 
@@ -182,8 +187,9 @@ function renderLibrary() {
   const clips = [...ids.values()].sort((a, b) => b.created - a.created).filter(clip =>
     (filter === "all" || filter === clip.source) &&
     (!folder || clip.folder === folder) && clip.name.toLowerCase().includes(keyword));
-  replaceList("library-list", clips.map(clip => clipRow(clip, "library")), empty("暂无录音",
-    action("导入录音", () => $("files").click())));
+  const fallback = ids.size ? empty("没有符合条件的录音") : empty("暂无录音",
+    action("导入录音", () => $("files").click()), action("载入试听示例", loadDemo, "quiet"));
+  replaceList("library-list", clips.map(clip => clipRow(clip, "library")), fallback);
   const options = [new Option("全部文件夹", ""), ...model.folders.map(item => new Option(item.name, item.id))];
   options.push(new Option("＋ 新建文件夹", "create"));
   $("folders").replaceChildren(...options);
@@ -269,6 +275,13 @@ async function importFiles(files) {
   })));
   await commit({}, newClips);
   notify(`已导入 ${newClips.length} 段录音`);
+}
+
+async function loadDemo() {
+  const examples = demoClips();
+  const queue = [...new Set([...model.queue, ...examples.map(clip => clip.id)])];
+  await commit({ queue }, examples.filter(clip => !ids.has(clip.id)));
+  showPage("player");
 }
 
 function readDuration(blob) {
@@ -764,7 +777,7 @@ function updateAnimation() {
 function showHelp() {
   const guide = node("div");
   [
-    "录音库 · 选择手机或电脑里的音频文件。勾选多段后可以加入队列、移动或删除。",
+    "录音库 · 选择手机或电脑里的音频文件，也可以载入两段内置示例试听。勾选多段后可以加入队列、移动或删除。",
     "录音室 · 试音只显示图表。长录音每次暂停保存一段，结束时生成预设。录音格式由浏览器提供。",
     "离线分析 · 从录音菜单打开。上方进度条跳转整段录音，图下进度条在当前范围内微调。",
     "录音和导入的副本保存在当前浏览器。清除网站数据会移除这些副本，请下载重要录音备份。",

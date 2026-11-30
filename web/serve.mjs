@@ -11,6 +11,7 @@ const files = {
   "/app.js": ["app.js", "text/javascript"],
   "/storage.js": ["storage.js", "text/javascript"],
   "/graphs.js": ["graphs.js", "text/javascript"],
+  "/demo.js": ["demo.js", "text/javascript"],
 };
 const port = Number(process.argv[2] || 8765);
 const server = createServer(async (request, response) => {
