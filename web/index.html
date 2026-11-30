@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#153a32">
+  <meta name="description" content="在浏览器中整理、录制、分析和播放本地录音。">
+  <title>录音随听</title>
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <aside class="rail">
+    <div class="brand">
+      <span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+      <div>录音随听 <small>网页版</small></div>
+    </div>
+    <nav aria-label="主导航">
+      <button data-page="library"><span class="icon library" aria-hidden="true"></span>录音库</button>
+      <button data-page="studio"><span class="icon mic" aria-hidden="true"></span>录音室</button>
+      <button data-page="player"><span class="icon play" aria-hidden="true"></span>播放</button>
+      <button data-page="presets"><span class="icon stack" aria-hidden="true"></span>预设</button>
+    </nav>
+    <div class="rail-footer">
+      <button class="quiet" data-action="help">使用帮助</button>
+    </div>
+  </aside>
+  <main class="workspace">
+    <header class="top">
+      <div class="heading">
+        <p id="page-meta" class="meta"></p>
+        <h1 id="page-title">录音库</h1>
+      </div>
+      <div class="actions">
+        <button id="mobile-help" class="quiet" data-action="help">帮助</button>
+        <button id="page-action" class="primary" data-action="import">＋ 导入录音</button>
+      </div>
+    </header>
+    <div class="workspace-grid">
+      <div id="page-content">
+        <section id="library-page" class="page" aria-label="录音库">
+          <div class="library-tools">
+            <label class="search">
+              <span class="icon search-icon" aria-hidden="true"></span>
+              <input id="search" type="search" aria-label="搜索录音" placeholder="搜索录音">
+            </label>
+            <label class="select"><select id="folders" aria-label="按文件夹筛选"></select></label>
+          </div>
+          <div class="filters" aria-label="筛选录音来源">
+            <button data-filter="all" aria-pressed="true">全部</button>
+            <button data-filter="recorded" aria-pressed="false">本机录音</button>
+            <button data-filter="imported" aria-pressed="false">已导入</button>
+          </div>
+          <div id="selection-bar" class="selection" hidden>
+            <b id="selection-count"></b>
+            <div class="actions">
+              <button data-action="enqueue-selected">加入队列</button>
+              <button data-action="move-selected">移动</button>
+              <button data-action="delete-selected" class="danger">删除</button>
+              <button data-action="clear-selection" class="quiet">取消选择</button>
+            </div>
+          </div>
+          <div id="library-list" class="list"></div>
+        </section>
+        <section id="studio-page" class="page" aria-label="录音室" hidden>
+          <div class="instrument">
+            <div class="instrument-top">
+              <span id="record-status" class="state"><i></i>准备就绪</span>
+              <span id="live-pitch" class="data">— Hz</span>
+            </div>
+            <div id="record-clock" class="timer" aria-label="录音时长">00:00</div>
+            <div class="graph">
+              <canvas id="live-chart" aria-label="实时声音图表"></canvas>
+              <span id="live-axis" class="axis"><span>窗口起点</span><span>当前</span></span>
+            </div>
+            <div class="switch dark" aria-label="实时图表">
+              <button data-graph="wave" aria-pressed="true">波形</button>
+              <button data-graph="spectrum" aria-pressed="false">声谱图</button>
+            </div>
+          </div>
+          <div class="record-actions">
+            <button id="record-button" class="primary" data-action="record">开始长录音</button>
+            <button id="trial-button" data-action="trial">开始试音</button>
+            <button id="finish-button" data-action="finish" disabled>结束并保存预设</button>
+          </div>
+          <div class="section-line">
+            <h2>本次录音片段</h2>
+            <label class="select"><select id="formats" aria-label="录音格式"></select></label>
+          </div>
+          <div id="segments" class="list"></div>
+        </section>
+        <section id="player-page" class="page" aria-label="播放队列" hidden>
+          <div id="player-controls-slot"></div>
+          <div class="section-line"><h2>播放队列</h2><button data-action="clear-queue" class="quiet">清空队列</button></div>
+          <div id="queue-list" class="list"></div>
+        </section>
+        <section id="presets-page" class="page" aria-label="预设" hidden>
+          <div id="preset-list" class="list"></div>
+        </section>
+        <section id="analysis-page" class="page" aria-label="离线分析" hidden>
+          <div class="surface analysis-controls">
+            <div class="section-line"><b>整段录音</b><output id="analysis-time" class="data"></output></div>
+            <input id="analysis-position" type="range" min="0" max="10000" value="0" aria-label="整段录音进度">
+            <div class="actions">
+              <button id="analysis-play" class="primary" data-action="analysis-play" disabled>播放</button>
+              <span id="analysis-status" role="status"></span>
+            </div>
+          </div>
+          <div class="instrument analysis-chart">
+            <div class="switch dark" aria-label="离线分析图表">
+              <button data-analysis-graph="wave" aria-pressed="false">波形</button>
+              <button data-analysis-graph="spectrum" aria-pressed="true">声谱图</button>
+            </div>
+            <div class="graph">
+              <canvas id="offline-chart" aria-label="离线声音图表"></canvas>
+              <span id="analysis-axis" class="axis"></span>
+            </div>
+            <label for="analysis-cursor">分析位置 <output id="cursor-time" class="data"></output></label>
+            <input id="analysis-cursor" type="range" min="0" max="1000" value="0" aria-label="分析位置">
+          </div>
+          <div class="metrics">
+            <div class="surface"><span>音高</span><b id="offline-pitch" class="data">—</b></div>
+            <div class="surface"><span>响度</span><b id="offline-level" class="data">—</b></div>
+          </div>
+        </section>
+      </div>
+      <aside id="player-dock" aria-label="播放器">
+        <div id="playback-card" class="playback">
+          <div class="playback-top">
+            <span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+            <label class="select"><select id="play-mode" aria-label="播放模式">
+              <option value="ordered">顺序播放</option><option value="shuffle">乱序播放</option><option value="repeat">单曲循环</option>
+            </select></label>
+          </div>
+          <div class="track-info"><h2 id="current-track">未播放</h2><p id="queue-count">队列为空</p></div>
+          <div class="progress"><input id="play-position" type="range" min="0" max="1000" value="0" aria-label="播放进度">
+          <p id="play-time" class="data">00:00 / 00:00</p></div>
+          <div class="transport" aria-label="播放控制">
+            <button data-action="prev" aria-label="上一段" class="skip previous"><span aria-hidden="true"></span></button>
+            <button id="play-toggle" data-action="play" class="primary">播放</button>
+            <button data-action="next" aria-label="下一段" class="skip"><span aria-hidden="true"></span></button>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </main>
+  <input id="files" type="file" accept="audio/*,.m4a,.aac,.amr,.flac,.ogg,.opus,.wav,.mp3,.mp4,.webm" multiple hidden>
+  <p id="notice" role="status" aria-live="polite" hidden></p>
+  <dialog id="dialog" aria-labelledby="dialog-title">
+    <form method="dialog">
+      <h2 id="dialog-title"></h2>
+      <div id="dialog-content"></div>
+      <div class="actions dialog-actions">
+        <button value="cancel" formnovalidate>关闭</button>
+        <button value="confirm" id="dialog-confirm" class="primary">确认</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>
