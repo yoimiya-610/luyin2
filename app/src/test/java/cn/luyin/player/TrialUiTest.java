@@ -37,4 +37,28 @@ public class TrialUiTest {
     @Test public void backgroundingStopsMicrophone(){find(root,"开始试音").performClick();controller.pause();assertFalse(monitor.running());assertEquals(1,stops);controller.resume();assertFalse(monitor.running());}
     @Test public void recreationRetainsTrialWithoutRestartOrFileSave(){find(root,"开始试音").performClick();controller.recreate();activity=controller.get();root=activity.getWindow().getDecorView();assertSame(monitor,ReflectionHelpers.getField(activity,"trial"));assertTrue(monitor.running());assertEquals(1,starts);assertEquals(0,stops);assertNotNull(find(root,"停止试音"));assertNull(CaptureJournal.read(activity));}
     @Test public void ongoingLongSessionRejectsTrialEvenWhenPaused()throws Exception{CaptureJournal journal=new CaptureJournal();journal.state="paused";journal.write(activity);CaptureService.running=true;ReflectionHelpers.callInstanceMethod(activity,"updateCapture");assertFalse(find(root,"开始试音").isEnabled());ReflectionHelpers.callInstanceMethod(activity,"toggleTrial");assertFalse(monitor.running());assertEquals(0,starts);}
+    @Test public void savingLocksAllCaptureControlsUntilFileIsCommitted()throws Exception{
+        CaptureService.running=true;
+        CaptureJournal journal=new CaptureJournal();
+        journal.active=new Recording("content://media/external/audio/media/3","test","",SourceRules.APP,2100,1);
+        journal.state="saving";journal.write(activity);
+        ReflectionHelpers.callInstanceMethod(activity,"updateCapture");
+        assertNotNull(find(root,"正在保存"));
+        assertFalse(find(root,"保存中").isEnabled());
+        assertFalse(find(root,"开始试音").isEnabled());
+        assertFalse(find(root,"结束并保存整组队列").isEnabled());
+        assertNotNull(find(root,"0 段已保存"));
+        assertFalse(find(root,"重试恢复录音").isShown());
+    }
+    @Test public void retryAndBackupActionsAreOnlyVisibleWhenNeeded()throws Exception{
+        CaptureJournal journal=new CaptureJournal();journal.state="pending";journal.write(activity);
+        ReflectionHelpers.callInstanceMethod(activity,"updateCapture");
+        assertTrue(find(root,"重试恢复录音").isShown());
+        assertTrue(find(root,"备份原始文件").isShown());
+        assertTrue(find(root,"●  开始长录音").isEnabled());
+        journal.state="finished";journal.write(activity);
+        ReflectionHelpers.callInstanceMethod(activity,"updateCapture");
+        assertFalse(find(root,"重试恢复录音").isShown());
+        assertFalse(find(root,"备份原始文件").isShown());
+    }
 }

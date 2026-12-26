@@ -18,8 +18,11 @@ public final class RecordingDeletion {
     private final Context context;
     public RecordingDeletion(Context context){this.context=context.getApplicationContext();}
     public Result delete(List<Recording> input,boolean hideOnly)throws IOException{
+        synchronized(ImportStore.LOCK){
         Result result=new Result();Library library=new Library(context);Set<String> seen=new HashSet<>();CaptureJournal session=CaptureJournal.read(context);
+        library.verifyImports();
         for(Recording original:input){Recording r=library.resolve(Recording.from(original.json()));if(!seen.add(r.uri))continue;
+            if(library.unverified(original)||library.unverified(r)){result.failed.add(r);continue;}
             if(session!=null&&session.active!=null&&session.active.uri.equals(r.uri)){result.failed.add(r);continue;}
             if(hideOnly){result.removed.add(r);continue;}
             Uri uri=Uri.parse(r.uri);
@@ -39,5 +42,6 @@ public final class RecordingDeletion {
             }catch(Exception e){result.failed.add(r);}
         }
         library.removeRecordings(result.removed,!hideOnly);new android.os.Handler(android.os.Looper.getMainLooper()).post(PlaybackService::removeHidden);return result;
+        }
     }
 }

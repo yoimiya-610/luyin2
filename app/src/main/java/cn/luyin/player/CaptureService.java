@@ -5,169 +5,265 @@ import android.app.*;
 import android.content.*;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
-import android.media.*;
 import android.net.Uri;
 import android.os.*;
-import android.provider.MediaStore;
-import java.io.IOException;
+import java.io.*;
 import java.util.*;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 @androidx.media3.common.util.UnstableApi
 public final class CaptureService extends Service {
     public static final String START="capture.start",PAUSE="capture.pause",RESUME="capture.resume",FINISH="capture.finish";
-    public static volatile boolean running=false;
-    private static final WaveformBuffer waveform=new WaveformBuffer(120);
-    public static float[] waveformSamples(){return waveform.snapshot();}
-    private static final LiveAnalysis analysis=new LiveAnalysis();
-    public static LiveAnalysis.Snapshot analysisSnapshot(){return analysis.snapshot();}
-    private static CaptureService activeService;
-    static boolean isCapturing(){return activeService!=null&&activeService.pcm!=null;}
-    private static boolean visualizationEnabled;
-    public static void configureAnalysis(boolean enabled,boolean pitch){configureAnalysis(enabled,pitch,enabled);}
-    public static void configureAnalysis(boolean enabled,boolean pitch,boolean visible){analysis.configure(enabled,pitch);visualizationEnabled=visible;if(activeService!=null){activeService.handler.removeCallbacks(activeService.sampleAmplitude);if(visible&&activeService.pcm!=null)activeService.handler.post(activeService.sampleAmplitude);}}
+    private static final String SPLIT="split",SILENCED="silenced",ERROR="error";
     private static final String CHANNEL="long_recording";
     private static final int NOTIFICATION=2001;
-    private PcmRecorder pcm;
+    public static volatile boolean running;
+    private static volatile CaptureService activeService;
+    private static final WaveformBuffer waveform=new WaveformBuffer(120);
+    private static final LiveAnalysis analysis=new LiveAnalysis();
+    private static boolean visualizationEnabled;
+    // A single owner across service instances. No microphone waits, codec drains, provider
+    // calls or synchronous journal commits run on Android's main thread.
+    private static final ExecutorService io=Executors.newSingleThreadExecutor(r->new Thread(r,"CaptureCommit"));
+    private final Handler handler=new Handler(Looper.getMainLooper());
+    private volatile PcmRecorder pcm;
+    private volatile boolean destroyed,ended,slowSave;
+    private volatile String phase="starting";
+    private volatile int count;
+    private boolean started;
     private long engineGeneration;
     private ParcelFileDescriptor descriptor;
     private PowerManager.WakeLock wakeLock;
     private CaptureJournal journal;
-    private Library library;
-    private boolean finishing;
-    private final Handler handler=new Handler(Looper.getMainLooper());
-    private final Runnable sampleAmplitude=new Runnable(){public void run(){if(visualizationEnabled&&pcm!=null&&journal!=null&&journal.active!=null){try{waveform.add(pcm.getMaxAmplitude());}catch(IllegalStateException ignored){}handler.postDelayed(this,100);}}};
-    private final Runnable renewWakeLock=new Runnable(){public void run(){if(pcm!=null&&journal!=null&&journal.active!=null){wakeLock.acquire(10*60*1000L);handler.postDelayed(this,60*1000L);}}};
+
+    public static float[] waveformSamples(){return waveform.snapshot();}
+    public static LiveAnalysis.Snapshot analysisSnapshot(){return analysis.snapshot();}
+    static boolean isCapturing(){CaptureService s=activeService;return s!=null&&s.pcm!=null;}
+    static boolean slowSave(){CaptureService s=activeService;return s!=null&&s.slowSave;}
+    static boolean saving(){CaptureService s=activeService;return s!=null&&"saving".equals(s.phase);}
+    static boolean preparing(){CaptureService s=activeService;return s!=null&&"starting".equals(s.phase);}
+    public static void configureAnalysis(boolean enabled,boolean pitch){configureAnalysis(enabled,pitch,enabled);}
+    public static void configureAnalysis(boolean enabled,boolean pitch,boolean visible){
+        analysis.configure(enabled,pitch);visualizationEnabled=visible;
+        CaptureService service=activeService;
+        if(service!=null){
+            service.handler.removeCallbacks(service.sampleAmplitude);
+            if(visible&&service.pcm!=null)service.handler.post(service.sampleAmplitude);
+        }
+    }
+    private final Runnable sampleAmplitude=new Runnable(){
+        public void run(){
+            PcmRecorder engine=pcm;
+            if(!destroyed&&visualizationEnabled&&engine!=null&&"recording".equals(phase)){
+                waveform.add(engine.getMaxAmplitude());handler.postDelayed(this,100);
+            }
+        }
+    };
+    private final Runnable renewWakeLock=new Runnable(){
+        public void run(){
+            if(!destroyed&&"recording".equals(phase)){
+                wakeLock.acquire(10*60*1000L);handler.postDelayed(this,60*1000L);
+            }
+        }
+    };
+    private final Runnable slowNotice=()->{
+        if("saving".equals(phase)){slowSave=true;updateNotification();}
+    };
 
     @Override public void onCreate(){
-        super.onCreate();activeService=this;synchronized(CaptureService.class){running=true;}library=new Library(this);
+        super.onCreate();
+        synchronized(CaptureService.class){activeService=this;running=true;}
         NotificationManager manager=getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel(CHANNEL,"长录音",NotificationManager.IMPORTANCE_LOW));
         wakeLock=((PowerManager)getSystemService(POWER_SERVICE)).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"RecordingFlow:Capture");
         wakeLock.setReferenceCounted(false);
     }
+
     @Override public int onStartCommand(Intent intent,int flags,int startId){
-        if(intent==null){stopSelf();return START_NOT_STICKY;}
-        String action=intent.getAction();
-        try{
-            if(START.equals(action)){
-                if(journal!=null&&!journal.state.equals("finished"))return START_NOT_STICKY;
-                if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)throw new SecurityException("未获得麦克风权限");
-                recoverSavedSession(this);
-                journal=new CaptureJournal();journal.title=new java.text.SimpleDateFormat("yyyyMMdd-HHmmss",Locale.ROOT).format(new Date())+" 长录音";
-                journal.format=CaptureFormat.from(getSharedPreferences("capture_settings",0).getString("format","M4A"));
-                waveform.clear();analysis.newSession();
-                journal.write(this);
+        String action=intent==null?null:intent.getAction();
+        if(action==null||ended){stopSelf();return START_NOT_STICKY;}
+        if(START.equals(action)){
+            if(started)return START_NOT_STICKY;
+            try{
+                if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)
+                    throw new SecurityException("未获得麦克风权限");
                 if(Build.VERSION.SDK_INT>=30)startForeground(NOTIFICATION,notification(),ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
                 else startForeground(NOTIFICATION,notification());
-                startSegment();
-            }else if(journal!=null&&!journal.state.equals("finished")){
-                if(PAUSE.equals(action)&&journal.active!=null){closeSegment();journal.state="paused";journal.message="片段已保存，点击继续录音开始下一段";journal.write(this);updateNotification();}
-                else if(RESUME.equals(action)&&journal.active==null)startSegment();
-                else if(FINISH.equals(action))finishSession("");
-            }else stopSelf();
-        }catch(Exception e){
-            String message="录音已停止："+(e.getMessage()==null?"麦克风、空间或系统状态异常":e.getMessage());
-            if(journal!=null){try{finishSession(message);}catch(Exception ignored){journal.state="paused";journal.message=message+"；已保存片段将在下次打开时恢复";try{journal.write(this);}catch(Exception ignoredAgain){}}}
-            android.widget.Toast.makeText(this,message,android.widget.Toast.LENGTH_LONG).show();stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();
-        }
+                started=true;
+                PlaybackService.pauseForCapture();
+            }catch(RuntimeException e){tell("无法启动录音，请检查麦克风权限");stopSelf();return START_NOT_STICKY;}
+        }else if(RESUME.equals(action)&&"paused".equals(phase))PlaybackService.pauseForCapture();
+        io.execute(()->dispatch(action));
         return START_NOT_STICKY;
+    }
+
+    private void dispatch(String action){
+        if(ended)return;
+        try{
+            if(START.equals(action)){
+                if(journal!=null||destroyed)return;
+                CaptureJournal next=new CaptureJournal();
+                next.title=new java.text.SimpleDateFormat("yyyyMMdd-HHmmss",Locale.ROOT).format(new Date())+" 长录音";
+                next.format=CaptureFormat.from(getSharedPreferences("capture_settings",0).getString("format","M4A"));
+                CaptureRecovery.begin(this,next);
+                journal=next;
+                waveform.clear();analysis.newSession();
+                startSegment();
+            }else if(journal==null){endService();}
+            else if(RESUME.equals(action)){
+                if(!destroyed&&journal.active==null&&"paused".equals(journal.state))startSegment();
+            }else if(FINISH.equals(action)||ERROR.equals(action)){
+                String outcome=closeSegment();
+                if(ERROR.equals(action)&&outcome.isEmpty())outcome="录音设备中断，已保留有效片段";
+                CaptureRecovery.finish(this,journal,outcome);
+                endService();
+            }else if((PAUSE.equals(action)||SPLIT.equals(action)||SILENCED.equals(action))&&journal.active!=null){
+                String outcome=closeSegment();
+                if(SPLIT.equals(action)&&outcome.isEmpty()&&!destroyed){startSegment();return;}
+                if(SILENCED.equals(action))outcome=outcome.isEmpty()?"麦克风被占用，已暂停":outcome;
+                journal.state="paused";journal.message=outcome;
+                journal.write(this);
+                phase="paused";count=journal.rows.size();updateNotification();
+                if(!outcome.isEmpty())tell(outcome);
+            }
+        }catch(Exception failure){
+            String message="录音已停止，"+(failure.getMessage()==null?"请检查麦克风和存储空间":failure.getMessage());
+            if(journal!=null){
+                // A failure immediately after microphone start must also drain its writer.
+                if(pcm!=null)try{closeSegment();}catch(Exception ignored){/* Retain the active checkpoint. */}
+                if(journal.active!=null||"saving".equals(journal.state)||"finished".equals(journal.state)){
+                    CaptureRecovery.defer(this,journal,failure);message=journal.message;
+                }else try{CaptureRecovery.finish(this,journal,message);}
+                catch(Exception indexFailure){CaptureRecovery.defer(this,journal,indexFailure);message=journal.message;}
+            }
+            tell(message);endService();
+        }
+    }
+
+    private void callback(long token,String action){
+        io.execute(()->{if(!destroyed&&token==engineGeneration)dispatch(action);});
     }
     private void startSegment() throws Exception {
         if(journal.active!=null)return;
-        if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)throw new SecurityException("麦克风权限已撤销");
-        PlaybackService.pauseForCapture();
-        pruneSaved();
-        String name=library.reserveRecordingName();ContentValues values=new ContentValues();
-        values.put(MediaStore.Audio.Media.DISPLAY_NAME,name+"."+journal.format.extension);values.put(MediaStore.Audio.Media.MIME_TYPE,journal.format.mime);
-        values.put(MediaStore.Audio.Media.RELATIVE_PATH,Library.recordingPath());values.put(MediaStore.Audio.Media.IS_PENDING,1);
-        Uri uri=getContentResolver().insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,values);if(uri==null)throw new IOException("无法创建录音文件");
+        if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)
+            throw new SecurityException("麦克风权限已撤销");
+        phase="starting";
+        CaptureRecovery.refreshRows(this,journal);
+        String name=new Library(this).reserveRecordingName();
+        Uri uri=CaptureFiles.create(this,name,journal.format);
         journal.active=new Recording(uri.toString(),name,Library.recordingPath(),SourceRules.APP,0,System.currentTimeMillis());
-        journal.ledger.begin(uri.toString());journal.state="recording";journal.message="";journal.activeSince=SystemClock.elapsedRealtime();
+        journal.stageId=journal.format.container==CaptureFormat.M4A?UUID.randomUUID().toString():"";
+        journal.ledger.begin(uri.toString());journal.state="recording";journal.message="";
+        journal.activeSince=SystemClock.elapsedRealtime();
         try{
-            journal.write(this);descriptor=getContentResolver().openFileDescriptor(uri,"rw");if(descriptor==null)throw new IOException("无法打开录音文件");
+            journal.write(this);
+            descriptor=CaptureFiles.open(this,uri,"rw");
             final long token=++engineGeneration;
             pcm=new PcmRecorder(this,descriptor,journal.format,analysis,
-                ()->{if(token==engineGeneration&&!finishing)try{finishSession("音频录制发生错误");}catch(Exception e){stopSelf();}},
-                ()->{if(token==engineGeneration&&!finishing)try{closeSegment();startSegment();}catch(Exception e){try{finishSession("自动分段失败");}catch(Exception ignored){stopSelf();}}},
-                ()->{if(token==engineGeneration&&!finishing)try{closeSegment();journal.state="paused";journal.message="麦克风被占用，已暂停";journal.write(this);updateNotification();}catch(Exception e){stopSelf();}});
+                ()->callback(token,ERROR),()->callback(token,SPLIT),()->callback(token,SILENCED),journal.stage(this));
             pcm.start();
-            journal.activeSince=SystemClock.elapsedRealtime();journal.write(this);wakeLock.acquire(10*60*1000L);handler.postDelayed(renewWakeLock,60*1000L);handler.post(sampleAmplitude);updateNotification();
-        }catch(Exception e){releaseRecorder();try{getContentResolver().delete(uri,null,null);}catch(Exception ignored){}journal.ledger.complete(false);journal.active=null;journal.activeSince=0;journal.state="paused";journal.write(this);throw e;}
-    }
-    private void closeSegment() throws Exception {
-        if(journal.active==null)return;
-        pruneSaved();
-        Recording segment=journal.active;long elapsed=Math.max(0,SystemClock.elapsedRealtime()-journal.activeSince);boolean stopped=false;long capturedMs=0;
-        try{if(pcm!=null){stopped=pcm.stop();capturedMs=pcm.durationMs();}}catch(Exception ignored){}finally{releaseRecorder();}
-        if(stopped){segment.duration=duration(this,Uri.parse(segment.uri));if(segment.duration<=0)segment.duration=capturedMs>0?capturedMs:elapsed;}
-        if(stopped&&segment.duration>0){
-            // Checkpoint the closed file before publishing it. Recovery can safely repeat publishing.
-            journal.ledger.complete(true);journal.rows.add(segment);journal.total+=segment.duration;
-            journal.active=null;journal.activeSince=0;journal.write(this);
-            publish(this,segment);library.addOwned(segment);
-        }else{
-            try{getContentResolver().delete(Uri.parse(segment.uri),null,null);}catch(Exception ignored){}
-            journal.ledger.complete(false);journal.active=null;journal.activeSince=0;journal.message="刚才片段过短或录制失败，未生成有效文件";journal.write(this);
-            android.widget.Toast.makeText(this,journal.message,android.widget.Toast.LENGTH_LONG).show();
+        }catch(Exception notStarted){
+            // The writer was never launched. Only this new, unused reservation may be dropped.
+            releaseRecorder();
+            discardUnused();
+            throw notStarted;
         }
+        journal.activeSince=SystemClock.elapsedRealtime();journal.write(this);
+        phase="recording";count=journal.rows.size();
+        wakeLock.acquire(10*60*1000L);
+        handler.postDelayed(renewWakeLock,60*1000L);handler.post(sampleAmplitude);
+        updateNotification();
     }
-    private void finishSession(String message) throws Exception {
-        if(finishing)return;finishing=true;
+
+    private void discardUnused() throws IOException {
+        File stage=journal.stage(this);
+        if(stage!=null&&stage.length()==0)stage.delete();
+        try{getContentResolver().delete(Uri.parse(journal.active.uri),null,null);}catch(Exception ignored){}
+        journal.ledger.complete(false);journal.active=null;journal.activeSince=0;journal.stageId="";
+        journal.state="paused";journal.write(this);
+    }
+
+    private String closeSegment() throws IOException {
+        if(journal.active==null)return "";
+        engineGeneration++;
+        handler.removeCallbacks(sampleAmplitude);handler.removeCallbacks(renewWakeLock);
+        phase="saving";slowSave=false;handler.postDelayed(slowNotice,3000);
+        journal.state="saving";journal.message="";
+        journal.active.duration=pcm==null?0:pcm.durationMs();
         try{
-            closeSegment();
-            pruneSaved();
-            List<Recording> available=new ArrayList<>();int missing=0;
-            for(Recording r:journal.rows){try{publish(this,r);}catch(java.io.FileNotFoundException deleted){missing++;continue;}library.addOwned(r);available.add(r);}
-            if(!available.isEmpty())library.putPreset(new Preset(journal.id,journal.title,journal.created,available));
-            journal.ledger.finish();journal.state="finished";journal.message=message.isEmpty()?(available.isEmpty()?"录音已结束，没有可保存的有效片段":"已保存 "+available.size()+" 段录音，并生成预设队列"):message;
-            if(missing>0)journal.message+="；另有 "+missing+" 段已被外部删除";
-            journal.write(this);stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();
-        }finally{finishing=false;}
-    }
-    private static long duration(Context context,Uri uri){
-        MediaMetadataRetriever retriever=new MediaMetadataRetriever();try{retriever.setDataSource(context,uri);String value=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);return value==null?0:Long.parseLong(value);}catch(Exception ignored){return 0;}finally{try{retriever.release();}catch(Exception ignored){}}
-    }
-    private static void publish(Context context,Recording r) throws IOException {
-        ContentValues values=new ContentValues();values.put(MediaStore.Audio.Media.IS_PENDING,0);values.put(MediaStore.Audio.Media.DURATION,r.duration);
-        if(context.getContentResolver().update(Uri.parse(r.uri),values,null,null)<1)throw new java.io.FileNotFoundException("录音文件已丢失");
-    }
-    public static synchronized String recoverInterrupted(Context context) throws Exception {
-        if(running)return "";return recoverSavedSession(context);
-    }
-    private static String recoverSavedSession(Context context) throws Exception {
-        CaptureJournal s=CaptureJournal.read(context);if(s==null||s.state.equals("finished"))return "";
-        Library library=new Library(context);
-        if(s.active!=null){Recording r=s.active;r.duration=duration(context,Uri.parse(r.uri));
-            if(r.duration>0){s.ledger.complete(true);s.rows.add(r);s.total+=r.duration;}else{s.ledger.complete(false);try{context.getContentResolver().delete(Uri.parse(r.uri),null,null);}catch(Exception ignored){}}
-            s.active=null;s.activeSince=0;s.write(context);
+            try{journal.write(this);}catch(IOException ignored){/* Keep the last recording checkpoint. */}
+            updateNotification();
+            PcmRecorder engine=pcm;
+            boolean stopped=false;
+            try{if(engine!=null)stopped=engine.stopAndAwait();}
+            catch(IOException incomplete){/* A partial file can still contain complete frames. */}
+            finally{releaseRecorder();}
+            long captured=engine==null?0:engine.durationMs();
+            boolean failed=engine==null||engine.failed();
+            if(!stopped&&!failed&&captured==0){
+                discardUnused();
+                return "片段过短，未生成录音";
+            }
+            CaptureRecovery.refreshRows(this,journal);
+            CaptureRecovery.commitActive(this,journal,stopped?captured:0);
+            count=journal.rows.size();
+            return failed?"录音中断，已保存有效部分":"";
+        }finally{
+            handler.removeCallbacks(slowNotice);slowSave=false;
+            if(wakeLock.isHeld())wakeLock.release();
         }
-        List<Recording> available=new ArrayList<>();for(Recording r:s.rows){try{publish(context,r);library.addOwned(r);available.add(r);}catch(Exception ignored){}}
-        if(!available.isEmpty())library.putPreset(new Preset(s.id,s.title,s.created,available));
-        s.ledger.finish();s.state="finished";s.message="上次录音意外中断，已恢复 "+available.size()+" 个有效片段";s.write(context);return s.message;
     }
     private void releaseRecorder(){
-        engineGeneration++;
-        handler.removeCallbacks(sampleAmplitude);
-        handler.removeCallbacks(renewWakeLock);
         if(pcm!=null){pcm.release();pcm=null;}
-        if(descriptor!=null){try{descriptor.close();}catch(Exception ignored){}descriptor=null;}
-        if(wakeLock!=null&&wakeLock.isHeld())wakeLock.release();
+        if(descriptor!=null){try{descriptor.close();}catch(IOException ignored){}descriptor=null;}
     }
-    private void pruneSaved(){if(journal==null)return;journal.rows.removeIf(r->library.isHidden(r.uri));journal.ledger.saved.removeIf(library::isHidden);journal.total=0;for(Recording r:journal.rows)journal.total+=r.duration;}
-    private PendingIntent command(String action){return PendingIntent.getService(this,action.hashCode(),new Intent(this,CaptureService.class).setAction(action),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);}
+    private void endService(){
+        ended=true;phase="finished";
+        if(wakeLock.isHeld())wakeLock.release();
+        handler.post(()->{if(!destroyed){stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();}});
+    }
+    public static String recoverInterrupted(Context context){
+        return CaptureRecovery.recover(context.getApplicationContext());
+    }
+
+    private void tell(String message){
+        handler.post(()->android.widget.Toast.makeText(getApplicationContext(),message,android.widget.Toast.LENGTH_LONG).show());
+    }
+    private PendingIntent command(String action){
+        return PendingIntent.getService(this,action.hashCode(),new Intent(this,CaptureService.class).setAction(action),
+                PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
+    }
     private Notification notification(){
-        boolean recording=journal!=null&&journal.state.equals("recording");
+        String state=phase;
+        boolean recording="recording".equals(state),paused="paused".equals(state);
+        String title=recording?"长录音正在录制":paused?"长录音已暂停":"saving".equals(state)?"正在保存录音":"正在准备录音";
         PendingIntent open=PendingIntent.getActivity(this,1,new Intent(this,MainActivity.class).putExtra("page","studio"),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
-        return new Notification.Builder(this,CHANNEL).setSmallIcon(R.drawable.ic_app).setContentTitle(recording?"长录音正在录制":"长录音已暂停")
-            .setContentText("已保存 "+(journal==null?0:journal.rows.size())+" 段 · "+(recording?"暂停即保存当前段":"继续将新建片段"))
-            .setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true)
+        Notification.Builder builder=new Notification.Builder(this,CHANNEL).setSmallIcon(R.drawable.ic_app).setContentTitle(title)
+            .setContentText(slowSave?"保存耗时较长，仍在处理":"已保存 "+count+" 段")
+            .setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true);
+        if(recording||paused)builder
             .addAction(new Notification.Action.Builder(null,recording?"暂停并保存":"继续录音",command(recording?PAUSE:RESUME)).build())
-            .addAction(new Notification.Action.Builder(null,"结束并保存队列",command(FINISH)).build()).build();
+            .addAction(new Notification.Action.Builder(null,"结束并保存队列",command(FINISH)).build());
+        return builder.build();
     }
-    private void updateNotification(){if(Build.VERSION.SDK_INT<33||checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)==PackageManager.PERMISSION_GRANTED)getSystemService(NotificationManager.class).notify(NOTIFICATION,notification());}
+    private void updateNotification(){
+        if(destroyed||ended)return;
+        try{
+            if(Build.VERSION.SDK_INT<33||checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)==PackageManager.PERMISSION_GRANTED)
+                getSystemService(NotificationManager.class).notify(NOTIFICATION,notification());
+        }catch(RuntimeException ignored){/* Notification failure must never interrupt a file commit. */}
+    }
     @Override public IBinder onBind(Intent intent){return null;}
     @Override public void onDestroy(){
-        if(journal!=null&&!journal.state.equals("finished"))try{finishSession("录音服务已停止，已保存可用片段");}catch(Exception ignored){}
-        releaseRecorder();if(activeService==this)activeService=null;running=false;super.onDestroy();
+        destroyed=true;handler.removeCallbacksAndMessages(null);
+        io.execute(()->{
+            try{if(!ended&&journal!=null)dispatch(FINISH);}
+            finally{
+                if(wakeLock.isHeld())wakeLock.release();
+                synchronized(CaptureService.class){if(activeService==this){activeService=null;running=false;}}
+            }
+        });
+        super.onDestroy();
     }
 }

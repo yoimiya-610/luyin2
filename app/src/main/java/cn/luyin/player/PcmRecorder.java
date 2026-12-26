@@ -11,7 +11,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 /** The only microphone client. The same samples feed encoding and bounded asynchronous analysis. */
 public final class PcmRecorder {
     private static PcmRecorder owner;
-    private boolean released;
+    private boolean released, releaseRequested;
+    private final java.util.concurrent.atomic.AtomicBoolean stopRequested=new java.util.concurrent.atomic.AtomicBoolean();
     private final AudioRecord input;
     private final PcmAudioFile file;
     private final CaptureFormat format;
@@ -24,18 +25,18 @@ public final class PcmRecorder {
     private volatile long durationMs;
     private Thread writer;
     public PcmRecorder(Context context,ParcelFileDescriptor descriptor,CaptureFormat format,LiveAnalysis analysis,Runnable error,Runnable limit,Runnable silenced)throws IOException{
-        this(context,java.util.Objects.requireNonNull(descriptor),format,analysis,error,limit,silenced,false);
+        this(context,java.util.Objects.requireNonNull(descriptor),format,analysis,error,limit,silenced,null);
     }
     /** Memory-only microphone input: never creates a file or initializes an encoder. */
     public static PcmRecorder monitor(Context context,LiveAnalysis analysis,Runnable error,Runnable silenced)throws IOException{
-        return new PcmRecorder(context,null,CaptureFormat.WAV,analysis,error,()->{},silenced,true);
+        return new PcmRecorder(context,null,CaptureFormat.WAV,analysis,error,()->{},silenced,null);
     }
-    private PcmRecorder(Context context,ParcelFileDescriptor descriptor,CaptureFormat format,LiveAnalysis analysis,Runnable error,Runnable limit,Runnable silenced,boolean monitor)throws IOException{
+    PcmRecorder(Context context,ParcelFileDescriptor descriptor,CaptureFormat format,LiveAnalysis analysis,Runnable error,Runnable limit,Runnable silenced,File stage)throws IOException{
         synchronized(PcmRecorder.class){
         if(owner!=null)throw new IOException("麦克风已被录音或试音占用，请先停止当前任务");
         this.format=format;this.analysis=analysis;this.error=error;this.limit=limit;this.silenced=silenced;
         input=openMicrophone(context,format);
-        try{file=monitor?null:new PcmAudioFile(descriptor,format);}catch(IOException e){input.release();throw e;}
+        try{file=descriptor==null?null:new PcmAudioFile(descriptor,format,stage);}catch(IOException e){input.release();throw e;}
         try{input.registerAudioRecordingCallback(context.getMainExecutor(),new AudioManager.AudioRecordingCallback(){@Override public void onRecordingConfigChanged(java.util.List<AudioRecordingConfiguration> configs){if(running)for(AudioRecordingConfiguration c:configs)if(c.getClientAudioSessionId()==input.getAudioSessionId()&&c.isClientSilenced()){main.post(PcmRecorder.this.silenced);break;}}});}catch(RuntimeException ignored){}
         owner=this;
         }
@@ -67,14 +68,70 @@ public final class PcmRecorder {
             if(n%format.channels!=0)throw new IOException("麦克风返回了不完整的音频帧");
             if(file!=null)file.write(samples,n);
             capturedFrames+=n/format.channels;
-            durationMs=capturedFrames*1000/format.sampleRate;
+            durationMs=Math.max(1,capturedFrames*1000/format.sampleRate);
             analysis.submit(samples,n,format.sampleRate,format.channels);
             if(file!=null&&file.writtenBytes()>=1024L*1024*1024-16*1024*1024){running=false;main.post(limit);break;}
-        }}catch(Exception e){failure=e instanceof IOException?(IOException)e:new IOException(e);running=false;main.post(error);}
-        finally{try{if(file!=null)file.finish();finalized=true;}catch(Exception e){failure=e instanceof IOException?(IOException)e:new IOException(e);main.post(error);}closed=true;}
+        }}catch(Exception e){failure=asIo(e);running=false;}
+        finally{
+            try{if(file!=null)file.finish();finalized=true;}
+            catch(Exception e){failure=asIo(e);}
+            synchronized(this){
+                closed=true;
+                if(releaseRequested)releaseClosed();
+            }
+            if(failure!=null)main.post(error);
+        }
     }
-    public boolean stop()throws IOException{running=false;try{input.stop();}catch(IllegalStateException ignored){}if(writer!=null){try{writer.join(3000);}catch(InterruptedException e){Thread.currentThread().interrupt();throw new IOException(e);}if(writer.isAlive())throw new IOException("音频保存超时");}if(failure!=null&&!finalized)throw failure;return finalized&&durationMs>0;}
+    private static IOException asIo(Exception e){return e instanceof IOException?(IOException)e:new IOException(e);}
+    private void requestStop(){
+        running=false;
+        if(stopRequested.compareAndSet(false,true))try{input.stop();}catch(IllegalStateException ignored){}
+    }
+    /** The service calls this on its serial I/O thread. A slow writer still owns the file. */
+    boolean stopAndAwait() throws IOException {
+        requestStop();
+        boolean interrupted=false;
+        if(writer!=null){
+            while(writer.isAlive()){
+                try{writer.join();}catch(InterruptedException e){interrupted=true;}
+            }
+        }
+        if(interrupted)Thread.currentThread().interrupt();
+        return result();
+    }
+    // A monitor has no audio file to commit. Release is deferred if its read is still in flight.
+    public boolean stop()throws IOException{
+        requestStop();
+        if(writer!=null)try{
+            writer.join(3000);
+            if(writer.isAlive())throw new IOException("麦克风仍在停止");
+        }catch(InterruptedException e){Thread.currentThread().interrupt();throw new IOException(e);}
+        return result();
+    }
+    private boolean result()throws IOException{
+        if(failure!=null&&!finalized)throw failure;
+        return finalized&&durationMs>0;
+    }
     public int getMaxAmplitude(){return peak.getAndSet(0);}
     public long durationMs(){return durationMs;}
-    public void release(){synchronized(PcmRecorder.class){if(released)return;released=true;try{if(!closed&&writer!=null)try{stop();}catch(IOException ignored){}input.release();if(file!=null&&(writer==null||closed))file.abort();analysis.boundary();}finally{if(owner==this)owner=null;}}}
+    boolean failed(){return failure!=null;}
+    public void release(){
+        synchronized(this){
+            if(released||releaseRequested)return;
+            releaseRequested=true;
+            if(writer==null||closed){releaseClosed();return;}
+        }
+        requestStop();
+    }
+    private void releaseClosed(){
+        if(released)return;
+        released=true;
+        try{
+            input.release();
+            if(file!=null)file.abort();
+            analysis.boundary();
+        }finally{
+            synchronized(PcmRecorder.class){if(owner==this)owner=null;}
+        }
+    }
 }

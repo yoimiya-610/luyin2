@@ -27,11 +27,18 @@ public final class RecordingExporter {
     }
     public void export(List<Recording> rows,Uri destination) throws IOException {
         if(rows.isEmpty())throw new IOException("没有可导出的录音");
-        for(Recording r:rows)if(destination.equals(Uri.parse(r.uri)))throw new IOException("导出位置不能与原文件相同");
+        Library library=new Library(context);
+        List<Recording> verified=new ArrayList<>(rows.size());
+        for(Recording row:rows){
+            Recording resolved=library.resolve(Recording.from(row.json()));
+            if(library.unverified(row)||library.unverified(resolved))throw new IOException("导入录音尚未核对");
+            verified.add(resolved);
+        }
+        for(Recording r:verified)if(destination.equals(Uri.parse(r.uri)))throw new IOException("导出位置不能与原文件相同");
         try(OutputStream out=context.getContentResolver().openOutputStream(destination,"wt")){
             if(out==null)throw new IOException("无法打开导出位置");
-            if(rows.size()==1){try(InputStream in=context.getContentResolver().openInputStream(Uri.parse(rows.get(0).uri))){ExportFiles.copy(in,out);}}
-            else{List<String> names=new ArrayList<>();for(Recording r:rows)names.add(name(r,mime(r)));ExportFiles.zip(names,i->context.getContentResolver().openInputStream(Uri.parse(rows.get(i).uri)),out);}
+            if(verified.size()==1){try(InputStream in=context.getContentResolver().openInputStream(Uri.parse(verified.get(0).uri))){ExportFiles.copy(in,out);}}
+            else{List<String> names=new ArrayList<>();for(Recording r:verified)names.add(name(r,mime(r)));ExportFiles.zip(names,i->context.getContentResolver().openInputStream(Uri.parse(verified.get(i).uri)),out);}
         }
     }
 }

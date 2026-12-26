@@ -43,6 +43,8 @@ public final class MainActivity extends Activity {
     private TextView captureSummary,captureDetail,studioTimer,studioPhase,studioName,studioCount,studioTotal;
     private TextView exportBanner;
     private Button play,repeat,captureToggle,captureFinish,miniPlay,trialToggle;
+    private LinearLayout recoveryActions;
+    private boolean recovering;
     private TrialMonitor trial;
     private boolean foreground,pendingTrialStart;
     private SeekBar seek;
@@ -90,8 +92,70 @@ public final class MainActivity extends Activity {
         if(state==null&&"player".equals(getIntent().getStringExtra("page")))page=PLAYER;
         getIntent().removeExtra("page");
         try{String row=getPreferences(0).getString("renameRow",null);if(row!=null){pendingRename=Recording.from(new org.json.JSONObject(row));pendingRenameTitle=getPreferences(0).getString("renameTitle",null);}}catch(Exception ignored){}
-        buildUi();connect();render();scan();handleIncoming(getIntent());
-        if(!CaptureService.running)worker.execute(()->{try{String message=CaptureService.recoverInterrupted(this);if(!message.isEmpty())runOnUiThread(()->{if(!destroyed){toast(message);scan();}});}catch(Exception e){runOnUiThread(()->{if(!destroyed)toast("上次录音恢复失败，请保留数据并重试");});}});
+        buildUi();render();
+        if(library.needsImportCheck())checkOldImports();
+        else openLibrary();
+        recoverCaptures();
+    }
+    private void openLibrary(){
+        connect();scan();handleIncoming(getIntent());
+    }
+    private void checkOldImports(){
+        AlertDialog dialog=new AlertDialog.Builder(this).setMessage("正在核对旧版导入录音…").setCancelable(false).show();
+        worker.execute(()->{
+            try{
+                library.verifyImports();
+                runOnUiThread(()->{
+                    if(destroyed)return;
+                    dialog.dismiss();
+                    catalog=library.load("catalog");queue=library.load("queue");
+                    render();openLibrary();
+                    if(library.hasUnresolvedImports())toast("部分旧引用无法确认，已保留原文件，请在录音库重新选择");
+                });
+            }catch(Exception unavailable){
+                runOnUiThread(()->{
+                    if(destroyed)return;
+                    dialog.dismiss();
+                    new AlertDialog.Builder(this).setMessage("导入录音核对失败，原文件已保留。")
+                        .setPositiveButton("重试",(d,w)->checkOldImports())
+                        .setNegativeButton("关闭",(d,w)->finish()).setCancelable(false).show();
+                });
+            }
+        });
+    }
+    private void recoverCaptures(){
+        if(recovering||CaptureService.running)return;
+        recovering=true;
+        worker.execute(()->{
+            String message;
+            try{message=CaptureService.recoverInterrupted(this);}
+            catch(Exception e){message="上次录音待恢复，可在录音室重试";}
+            String result=message;
+            runOnUiThread(()->{
+                if(destroyed)return;
+                recovering=false;
+                if(!result.isEmpty()){toast(result);scan();updateCapture();}
+            });
+        });
+    }
+    private void exportUnrecovered(){
+        worker.execute(()->{
+            try{
+                List<Recording> rows=CaptureRecovery.originals(this);
+                runOnUiThread(()->{
+                    if(destroyed)return;
+                    if(rows.isEmpty()){toast("暂无待备份的音频文件");return;}
+                    beginExport(rows);
+                });
+            }catch(Exception e){runOnUiThread(()->{if(!destroyed)toast("暂时无法读取待恢复录音");});}
+        });
+    }
+    private void addRecoveryActions(LinearLayout body){
+        recoveryActions=line();
+        equally(recoveryActions,button("重试恢复录音",this::recoverCaptures));
+        equally(recoveryActions,button("备份原始文件",this::exportUnrecovered));
+        recoveryActions.setVisibility(View.GONE);
+        body.addView(recoveryActions);
     }
     private int dp(int n){return UiStyle.dp(this,n);}
     private TextView text(String value,int size,int color){TextView v=new TextView(this);v.setText(value);v.setTextSize(size);v.setTextColor(color);v.setFontFeatureSettings("tnum");return v;}
@@ -366,6 +430,7 @@ public final class MainActivity extends Activity {
         body.addView(captureSummary);
         captureDetail=text("",12,MUTED);
         body.addView(captureDetail);
+        addRecoveryActions(body);
         gap(body,10);
         LinearLayout tools=line();equally(tools,button("分析设置",this::showAnalysisSettings));equally(tools,button("钢琴",this::showPiano));body.addView(tools);analysisPanel=analysisCards();body.addView(analysisPanel);gap(body,18);
         LinearLayout section=line();section.addView(bold("本次录音片段",17,INK),new LinearLayout.LayoutParams(0,-2,1));section.addView(iconButton(IconView.SHARE,"发送本次已保存片段",()->transferSession(true)));section.addView(iconButton(IconView.EXPORT,"保存本次已保存片段到手机",()->transferSession(false)));body.addView(section);studioClips=column();body.addView(studioClips);return scroll;
@@ -387,6 +452,7 @@ public final class MainActivity extends Activity {
         body.addView(modes);
         gap(body,6);
         LinearLayout controls=line();captureToggle=primary("录音",this::toggleCapture);captureFinish=button("结束",this::confirmFinish);formatButton=button(CaptureFormat.M4A.label,this::chooseCaptureFormat);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(dp(120),dp(48));p.rightMargin=dp(6);controls.addView(captureToggle,p);controls.addView(captureFinish,new LinearLayout.LayoutParams(dp(80),dp(48)));LinearLayout.LayoutParams f=new LinearLayout.LayoutParams(dp(110),dp(48));f.leftMargin=dp(6);controls.addView(formatButton,f);trialToggle=button("试音",this::toggleTrial);LinearLayout.LayoutParams trialP=new LinearLayout.LayoutParams(dp(106),dp(48));trialP.leftMargin=dp(6);controls.addView(trialToggle,trialP);studioCount=text("0 段已保存",12,MINT);studioCount.setPadding(dp(12),0,0,0);studioCount.setGravity(Gravity.CENTER_VERTICAL);controls.addView(studioCount,new LinearLayout.LayoutParams(0,dp(48),1));body.addView(controls);
+        addRecoveryActions(body);
         studioName=text("",12,MINT);studioTotal=text("",12,MINT);captureSummary=text("",12,MINT);captureDetail=text("",12,MINT);studioClips=column();analysisPanel=analysisCards();return body;
     }
     private void enterLandscape(){showPage(STUDIO);setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);}
@@ -832,27 +898,37 @@ public final class MainActivity extends Activity {
     }
 
     private void updateCapture(){
-        CaptureJournal s=CaptureJournal.read(this);boolean active=CaptureService.running&&s!=null&&!s.state.equals("finished"),recording=active&&s.active!=null;long current=recording?Math.max(0,SystemClock.elapsedRealtime()-s.activeSince):0;
+        CaptureJournal s=CaptureJournal.read(this);
+        boolean pending=s!=null&&"pending".equals(s.state);
+        boolean active=CaptureService.running&&s!=null&&!"finished".equals(s.state)&&!pending;
+        boolean saving=active&&(CaptureService.saving()||"saving".equals(s.state)),starting=CaptureService.preparing();
+        boolean recording=active&&s.active!=null&&!saving&&!starting;
+        long current=recording?Math.max(0,SystemClock.elapsedRealtime()-s.activeSince):
+                saving&&s.active!=null?s.active.duration:0;
+        boolean canRecover=!CaptureService.running&&(pending||!CaptureJournal.pending(this).isEmpty());
+        recoveryActions.setVisibility(canRecover?View.VISIBLE:View.GONE);
+        for(int i=0;i<recoveryActions.getChildCount();i++)recoveryActions.getChildAt(i).setEnabled(!recovering);
         recordingForGraph=recording;
         boolean showTrial=trial.hasSession()&&!active,trialRunning=trial.running();
         boolean savedClips=s!=null&&!s.rows.isEmpty();
-        String phase=recording?"● 正在录音":active?"Ⅱ 已暂停":savedClips?"本次已结束":"准备就绪";
+        String phase=starting?"准备录音":saving?"正在保存":recording?"● 正在录音":active?"Ⅱ 已暂停":pending?"录音待恢复":savedClips?"本次已结束":"准备就绪";
         String name=recording?s.active.name:active?"累计有效录音时长":savedClips?"本次录音累计时长":"";
         String summary=showTrial?trial.message():s==null||active?"":s.message;
         setTextIfChanged(studioPhase,showTrial?(trialRunning?"● 试音中 · 不保存":"试音已停止"):phase);
         studioPhase.setTextColor(recording?0xffd3f3bb:MINT);
-        setTextIfChanged(studioTimer,time(showTrial?trial.duration():recording?current:s==null?0:s.total));
+        setTextIfChanged(studioTimer,time(showTrial?trial.duration():recording||saving?current:s==null?0:s.total));
         setTextIfChanged(studioName,showTrial?"":name);
         setTextIfChanged(navLabels[STUDIO],recording?"录音中":"录音室");navIcons[STUDIO].setColor(recording?0xffbc5947:page==STUDIO?TEAL:MUTED);
         setTextIfChanged(studioCount,(s==null?0:s.rows.size())+" 段已保存");setTextIfChanged(studioTotal,"累计 "+time((s==null?0:s.total)+current));
         setTextIfChanged(captureSummary,summary);captureSummary.setVisibility(summary.isEmpty()?View.GONE:View.VISIBLE);
-        String detail=active&&!s.message.isEmpty()&&!s.message.equals("片段已保存，点击继续录音开始下一段")?s.message:"";
+        String detail=saving&&CaptureService.slowSave()?"保存耗时较长，仍在处理":active?s.message:"";
         setTextIfChanged(captureDetail,detail);captureDetail.setVisibility(detail.isEmpty()?View.GONE:View.VISIBLE);
-        formatButton.setEnabled(!active&&(!showTrial||!trialRunning));
+        formatButton.setEnabled(!CaptureService.running&&(!showTrial||!trialRunning));
         setTextIfChanged(formatButton,(active?s.format:CaptureFormat.from(getSharedPreferences("capture_settings",0).getString("format","M4A"))).label);
-        setTextIfChanged(captureToggle,landscape()?(recording?"暂停":active?"继续":"录音"):(recording?"Ⅱ  暂停并保存片段":active?"●  继续录制下一段":"●  开始长录音"));
-        captureFinish.setEnabled(active);
-        setTextIfChanged(trialToggle,trialRunning?"停止试音":landscape()?"试音":"开始试音");trialToggle.setEnabled(!active&&!CaptureService.running);captureToggle.setEnabled(!trialRunning);
+        setTextIfChanged(captureToggle,starting?"准备中":saving?"保存中":landscape()?(recording?"暂停":active?"继续":"录音"):(recording?"Ⅱ  暂停并保存片段":active?"●  继续录制下一段":"●  开始长录音"));
+        captureFinish.setEnabled(active&&!starting&&!saving);
+        setTextIfChanged(trialToggle,trialRunning?"停止试音":landscape()?"试音":"开始试音");trialToggle.setEnabled(!CaptureService.running);
+        captureToggle.setEnabled(!trialRunning&&!saving&&!starting&&(active||!CaptureService.running));
         if(page==STUDIO)waveformView.setSamples(trial.hasSession()?trial.waveform():CaptureService.waveformSamples(),trial.hasSession()?trial.running():recording);
         String fingerprint=s==null?"":s.id+":"+s.rows.size()+":"+s.state;
         if(!fingerprint.equals(studioFingerprint)){studioFingerprint=fingerprint;studioClips.removeAllViews();if(s==null||s.rows.isEmpty()){TextView empty=text("暂无片段",12,MUTED);empty.setPadding(0,dp(8),0,dp(16));studioClips.addView(empty);}else{for(int i=Math.max(0,s.rows.size()-6);i<s.rows.size();i++)studioClips.addView(recordingRow(library.resolve(Recording.from(s.rows.get(i).json())),i,false,true));if(s.rows.size()>6)studioClips.addView(button("查看全部本机录音",()->{category=SourceRules.APP;showPage(LIBRARY);}));}}

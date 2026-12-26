@@ -14,9 +14,17 @@ public final class Library {
     private static final Object MUTATION_LOCK=new Object();
     private final Context context;
     private final android.content.SharedPreferences prefs;
-    public Library(Context context) { this.context=context.getApplicationContext(); prefs=context.getSharedPreferences("library",0); }
+    private final ImportStore imports;
+    public Library(Context context) {
+        this.context=context.getApplicationContext();prefs=context.getSharedPreferences("library",0);
+        imports=new ImportStore(this.context,prefs);
+    }
+    boolean needsImportCheck(){return imports.needsVerification();}
+    boolean hasUnresolvedImports(){return imports.hasUnresolvedReferences();}
+    void verifyImports() throws IOException {imports.verifyLegacy();}
+    boolean unverified(Recording row){return imports.managed(row.uri)&&(needsImportCheck()||imports.blocked(row.uri,row.date));}
     public synchronized List<Recording> load(String key) {
-        List<Recording> result=rawLoad(key);result.removeIf(r->isHidden(r.uri));return result;
+        List<Recording> result=rawLoad(key);result.removeIf(r->isHidden(r.uri)||unverified(r));return result;
     }
     private synchronized List<Recording> rawLoad(String key) {
         List<Recording> result=new ArrayList<>();
@@ -33,6 +41,7 @@ public final class Library {
     }
     public void clearTrees() { prefs.edit().remove("trees").apply(); }
     public List<Recording> scan(List<String> warnings) {
+        try{verifyImports();}catch(IOException e){warnings.add("部分导入文件待核对，请重新扫描。");}
         LinkedHashMap<String,Recording> found=new LinkedHashMap<>();
         Uri collection=MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
         try(Cursor c=querySharedAudio(collection)) {
@@ -62,13 +71,16 @@ public final class Library {
         }
     }
     public Recording resolve(Recording r) {
-        for(int i=0;i<20;i++){String next=prefs.getString("uri:"+r.uri,null);if(next==null)break;r.uri=next;}
+        if(imports.managed(r.uri)){
+            if(unverified(r))return r;
+            r.uri=imports.resolve(r.uri,r.date);
+        }else for(int i=0;i<20;i++){String next=prefs.getString("uri:"+r.uri,null);if(next==null)break;r.uri=next;}
         r.name=prefs.getString("name:"+r.uri,r.name);
         r.source=prefs.getString("source:"+r.uri,r.source);return r;
     }
     public List<Preset> presets() {
         synchronized(MUTATION_LOCK){List<Preset> list=new ArrayList<>();try{
-            JSONArray a=new JSONArray(prefs.getString("presets","[]"));for(int i=0;i<a.length();i++){Preset p=Preset.from(a.getJSONObject(i));for(Recording r:p.rows)resolve(r);p.rows.removeIf(r->isHidden(r.uri));list.add(p);}
+            JSONArray a=new JSONArray(prefs.getString("presets","[]"));for(int i=0;i<a.length();i++){Preset p=Preset.from(a.getJSONObject(i));for(Recording r:p.rows)resolve(r);p.rows.removeIf(r->isHidden(r.uri)||unverified(r));list.add(p);}
         }catch(JSONException ignored){}return list;}
     }
     private void writePresets(List<Preset> list) throws IOException {
@@ -79,14 +91,25 @@ public final class Library {
         synchronized(MUTATION_LOCK){List<Preset> list=presets();int index=-1;for(int i=0;i<list.size();i++)if(list.get(i).id.equals(preset.id)){index=i;break;}
             if(index<0)list.add(0,preset);else list.set(index,preset);writePresets(list);}
     }
+    void putCapturePreset(Preset preset) throws IOException {
+        synchronized(MUTATION_LOCK){
+            for(Preset existing:presets())if(existing.id.equals(preset.id))preset.title=existing.title;
+            putPreset(preset);
+        }
+    }
     public void deletePreset(String id) throws IOException {synchronized(MUTATION_LOCK){List<Preset> list=presets();list.removeIf(p->p.id.equals(id));writePresets(list);}}
     public boolean isHidden(String uri){return prefs.getStringSet("hidden",Collections.emptySet()).contains(uri);}
-    private void unhide(String uri){Set<String> hidden=new HashSet<>(prefs.getStringSet("hidden",Collections.emptySet()));if(hidden.remove(uri))prefs.edit().putStringSet("hidden",hidden).commit();}
+    private void unhide(String uri) throws IOException {
+        Set<String> hidden=new HashSet<>(prefs.getStringSet("hidden",Collections.emptySet()));
+        if(hidden.remove(uri)&&!prefs.edit().putStringSet("hidden",hidden).commit())throw new IOException("无法恢复导入录音");
+    }
     public void removeRecordings(List<Recording> rows)throws IOException{removeRecordings(rows,true);}
     public void restoreHidden(){prefs.edit().remove("hidden").apply();}
     public void removeRecordings(List<Recording> rows,boolean deleteIndexes)throws IOException{
         if(rows.isEmpty())return;synchronized(MUTATION_LOCK){Set<String> hidden=new HashSet<>(prefs.getStringSet("hidden",Collections.emptySet())),removed=new HashSet<>();for(Recording r:rows)removed.add(resolve(Recording.from(r.json())).uri);hidden.addAll(removed);
-            if(!prefs.edit().putStringSet("hidden",hidden).commit())throw new IOException("录音已处理，但删除索引保存失败");
+            SharedPreferences.Editor edit=prefs.edit().putStringSet("hidden",hidden);
+            if(deleteIndexes)imports.forgetDeleted(edit,removed);
+            if(!edit.commit())throw new IOException("录音已处理，但删除索引保存失败");
             for(String key:new String[]{"catalog","queue"})save(key,load(key));
             if(deleteIndexes)for(String key:new String[]{"imports","owned"}){List<Recording> remaining=rawLoad(key);remaining.removeIf(r->removed.contains(r.uri));save(key,remaining);}
             List<Preset> list=presets();list.removeIf(p->p.rows.isEmpty());writePresets(list);new FolderStore(context).forget(removed);
@@ -101,20 +124,26 @@ public final class Library {
     }
     public static String recordingPath(){return (android.os.Build.VERSION.SDK_INT>=31?"Recordings/":"Music/")+"录音随听/";}
     public void addOwned(Recording r) throws IOException {
-        synchronized(MUTATION_LOCK){List<Recording> list=rawLoad("owned");list.removeIf(item->item.uri.equals(r.uri));list.add(r);unhide(r.uri);JSONArray a=new JSONArray();for(Recording item:list)a.put(item.json());
+        synchronized(MUTATION_LOCK){resolve(r);if(isHidden(r.uri))return;
+            List<Recording> list=rawLoad("owned");list.removeIf(item->item.uri.equals(r.uri));list.add(r);JSONArray a=new JSONArray();for(Recording item:list)a.put(item.json());
             if(!prefs.edit().putString("owned",a.toString()).putString("name:"+r.uri,r.name).commit())throw new IOException("录音已写入，但索引保存失败");}
     }
     public void displayName(Recording r,String name) throws IOException {
         if(!prefs.edit().putString("name:"+r.uri,NameRules.clean(name)).commit())throw new IOException("名称保存失败");r.name=name.trim();
     }
     public Recording renameFile(Recording original,String title) throws Exception {
+        synchronized(ImportStore.LOCK){
+        verifyImports();
+        if(unverified(original))throw new IOException("导入录音尚未核对");
         synchronized(MUTATION_LOCK){Recording r=resolve(Recording.from(original.json()));String old=r.uri;Uri uri=Uri.parse(old);String originalName=r.name;
             if("file".equals(uri.getScheme()))originalName=new File(uri.getPath()).getName();
             else try(Cursor c=context.getContentResolver().query(uri,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)){if(c!=null&&c.moveToFirst()&&c.getString(0)!=null)originalName=c.getString(0);}
             String newName=NameRules.withExtension(title,originalName);
+            SharedPreferences.Editor edit=prefs.edit();
             if("file".equals(uri.getScheme())){
-                File file=new File(uri.getPath()),destination=new File(file.getParentFile(),newName);
+                File file=new File(uri.getPath()),destination=imports.legacy(file)?imports.allocate(newName):new File(file.getParentFile(),newName);
                 if(!file.equals(destination)){if(destination.exists())throw new IOException("同名文件已存在");if(!file.renameTo(destination))throw new IOException("无法重命名此文件");r.uri=Uri.fromFile(destination).toString();}
+                imports.bind(edit,destination);
             }else if(DocumentsContract.isDocumentUri(context,uri)){
                 Uri renamed=DocumentsContract.renameDocument(context.getContentResolver(),uri,newName);
                 if(renamed==null)throw new IOException("文件提供方不支持重命名");r.uri=renamed.toString();
@@ -122,12 +151,21 @@ public final class Library {
                 ContentValues values=new ContentValues();values.put(MediaStore.MediaColumns.DISPLAY_NAME,newName);
                 if(context.getContentResolver().update(uri,values,null,null)<1)throw new IOException("文件不存在或不支持重命名");
             }
-            android.content.SharedPreferences.Editor edit=prefs.edit().putString("name:"+r.uri,NameRules.clean(title));
+            edit.putString("name:"+r.uri,NameRules.clean(title));
             if(!old.equals(r.uri)){
-                edit.putString("uri:"+old,r.uri).putString("source:"+r.uri,r.source);
-                for(Map.Entry<String,?> entry:prefs.getAll().entrySet())if(entry.getKey().startsWith("uri:")&&old.equals(entry.getValue()))edit.putString(entry.getKey(),r.uri);
+                if(!imports.managed(old)||imports.legacy(new File(uri.getPath())))edit.putString("uri:"+old,r.uri);
+                edit.putString("source:"+r.uri,r.source);
+                for(Map.Entry<String,?> entry:prefs.getAll().entrySet()){
+                    String key=entry.getKey();
+                    if((key.startsWith("uri:")||key.startsWith("hash:")||key.startsWith("legacyImportDate:"))
+                            &&old.equals(entry.getValue()))edit.putString(key,r.uri);
+                    if(key.startsWith("hash:")&&old.equals(entry.getValue())&&imports.managed(r.uri))
+                        imports.register(edit,new File(Uri.parse(r.uri).getPath()),key.substring(5));
+                }
+                edit.remove("uri:"+r.uri);
             }
             if(!edit.commit())throw new IOException("文件已改名，但索引保存失败，请重新扫描");if(!old.equals(r.uri))new FolderStore(context).redirect(old,r.uri);r.name=title.trim();return r;
+        }
         }
     }
     private void scanTree(Uri tree,String id,String source,Map<String,Recording> found,Set<String> seen,int depth) throws Exception {
@@ -156,28 +194,40 @@ public final class Library {
         String name="导入录音",mime=context.getContentResolver().getType(uri);
         try(Cursor c=context.getContentResolver().query(uri,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)){if(c!=null&&c.moveToFirst()&&c.getString(0)!=null)name=c.getString(0);}
         if(!SourceRules.isAudio(name,mime))throw new IOException("请选择音频文件");
-        File dir=new File(context.getFilesDir(),"recordings"); if(!dir.isDirectory()&&!dir.mkdirs()&&!dir.isDirectory())throw new IOException("无法创建导入目录");
+        File dir=imports.root();
         File temp=File.createTempFile("import-",".tmp",dir); MessageDigest digest=MessageDigest.getInstance("SHA-256");
         try(InputStream in=context.getContentResolver().openInputStream(uri); OutputStream out=new FileOutputStream(temp)) {
             if(in==null)throw new IOException("无法打开音频"); byte[] buf=new byte[65536];int n;
             while((n=in.read(buf))!=-1){out.write(buf,0,n);digest.update(buf,0,n);}
         } catch(Exception e){temp.delete();throw e;}
-        StringBuilder hex=new StringBuilder(); for(byte b:digest.digest())hex.append(String.format(Locale.ROOT,"%02x",b));
+        String hex=ImportStore.hex(digest.digest());
         long duration=0;MediaMetadataRetriever retriever=new MediaMetadataRetriever();
         try{retriever.setDataSource(temp.getAbsolutePath());duration=Long.parseLong(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION));}catch(Exception ignored){}finally{try{retriever.release();}catch(Exception ignored){}}
-        synchronized(MUTATION_LOCK){
-        File dest=new File(dir,hex+".audio");
-        String prior=prefs.getString("hash:"+hex,Uri.fromFile(dest).toString());Recording previous=resolve(new Recording(prior,name,"应用内导入副本",source,0,0));
-        List<Recording> imports=rawLoad("imports");
-        if("file".equals(Uri.parse(previous.uri).getScheme())&&new File(Uri.parse(previous.uri).getPath()).exists()){
-            temp.delete();unhide(previous.uri);for(Recording r:imports)if(r.uri.equals(previous.uri))return r;
-            previous.date=System.currentTimeMillis();imports.add(previous);save("imports",imports);return previous;
-        }
-        if(prefs.contains("uri:"+Uri.fromFile(dest)))dest=new File(dir,hex+"-"+UUID.randomUUID()+".audio");
-        if(dest.exists())temp.delete(); else if(!temp.renameTo(dest)){temp.delete();throw new IOException("保存音频失败");}
-        Recording row=new Recording(Uri.fromFile(dest).toString(),name,"应用内导入副本",source,duration,System.currentTimeMillis());
-        prefs.edit().putString("hash:"+hex,row.uri).apply();unhide(row.uri);for(Recording r:imports)if(r.uri.equals(row.uri))return r;
-        imports.add(row);save("imports",imports);return row;
-        }
+        try{
+            synchronized(ImportStore.LOCK){
+                verifyImports();
+                String prior=imports.duplicate(hex,temp.length());
+                synchronized(MUTATION_LOCK){
+                    List<Recording> rows=rawLoad("imports");
+                    SharedPreferences.Editor edit=prefs.edit();
+                    if(prior==null){
+                        File dest=imports.allocate(ExportFiles.fileName("audio",mime,name));
+                        if(!temp.renameTo(dest)){dest.getParentFile().delete();throw new IOException("保存音频失败");}
+                        prior=Uri.fromFile(dest).toString();
+                        imports.register(edit,dest,hex);
+                    }else{
+                        unhide(prior);
+                        for(Recording r:rows)if(r.uri.equals(prior))return r;
+                    }
+                    Recording row=new Recording(prior,name,"应用内导入副本",source,duration,System.currentTimeMillis());
+                    rows.add(row);
+                    JSONArray encoded=new JSONArray();for(Recording r:rows)encoded.put(r.json());
+                    if(!edit.putString("hash:"+hex,row.uri).putString("imports",encoded.toString())
+                            .putBoolean(ImportStore.VERIFIED,true).commit())
+                        throw new IOException("导入文件索引保存失败");
+                    return row;
+                }
+            }
+        }finally{if(temp.exists())temp.delete();}
     }
 }
